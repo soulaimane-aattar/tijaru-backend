@@ -70,6 +70,7 @@ export interface BusinessSubscriptionView {
   enabledVatRates: number[];
   multiWarehouse: boolean;
   bonsAffectStock: boolean;
+  bonsAllowDate: boolean;
   defaultVatRate: number;
 }
 

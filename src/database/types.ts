@@ -226,6 +226,7 @@ export interface AppBusinesses {
   max_products: Generated<number>;
   max_users: Generated<number>;
   max_warehouses: Generated<number>;
+  bons_allow_date: Generated<boolean>;
   multi_warehouse: Generated<boolean>;
   name: string;
   patente: string | null;

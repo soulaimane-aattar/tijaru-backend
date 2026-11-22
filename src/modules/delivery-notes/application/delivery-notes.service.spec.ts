@@ -1,6 +1,6 @@
 import type { DocumentAuditService } from '../../../common/audit/document-audit.service';
 import type { AuthUser } from '../../../common/auth/auth-user.type';
-import { DomainError, NotFoundError } from '../../../common/errors';
+import { DomainError, NotFoundError, ValidationError } from '../../../common/errors';
 import type { Db } from '../../../database';
 import type { StockLedgerService } from '../../stock-ledger/application/stock-ledger.service';
 import type {
@@ -58,6 +58,7 @@ const repo = (): jest.Mocked<DeliveryNotesRepository> =>
     updateLineSent: jest.fn().mockResolvedValue(undefined),
     markSigned: jest.fn().mockResolvedValue(undefined),
     findDefaultWarehouseId: jest.fn().mockResolvedValue('wh1'),
+    warehouseExists: jest.fn().mockResolvedValue(true),
     addPayment: jest.fn().mockImplementation((d) =>
       Promise.resolve({
         id: 'pay1',
@@ -145,6 +146,22 @@ describe('statusFromLines', () => {
 });
 
 describe('DeliveryNotesService.create', () => {
+  const OLD = new Date('2025-03-05');
+  const dbDate = (allow: boolean) => db({ bons_allow_date: allow } as never);
+
+  it('uses the given date (and its year for the number) when back-dating is enabled', async () => {
+    const r = repo();
+    await makeSvc(r, products(), ledger(), dbDate(true)).create(baseInput({ date: OLD }), actor);
+    expect(r.create.mock.calls[0]![0].date).toEqual(OLD);
+    expect(r.create.mock.calls[0]![0].number).toMatch(/^BL-2025-/);
+  });
+
+  it('ignores the given date when back-dating is disabled', async () => {
+    const r = repo();
+    await makeSvc(r, products(), ledger(), dbDate(false)).create(baseInput({ date: OLD }), actor);
+    expect(r.create.mock.calls[0]![0].date.getFullYear()).toBe(new Date().getFullYear());
+  });
+
   it('assigns BL prefix for type=out', async () => {
     const r = repo();
     await makeSvc(r, products()).create(baseInput(), actor);
@@ -284,6 +301,42 @@ describe('DeliveryNotesService.update', () => {
     await makeSvc(r, products()).update(BID, 'dn1', edit, actor);
     expect(r.updateStatus).toHaveBeenCalledWith('dn1', 'partial');
   });
+
+  const dbAllow = (allow: boolean) => db({ bons_allow_date: allow } as never);
+
+  it('re-dates the note and re-issues the number when the year changes', async () => {
+    const r = repo();
+    r.findDetail.mockResolvedValue(detail({ number: 'BL-2026-0005', date: new Date('2026-08-10') }));
+    r.update.mockResolvedValue(detail());
+    r.findLastNumber.mockResolvedValue('BL-2025-0041');
+    await makeSvc(r, products(), ledger(), dbAllow(true)).update(
+      BID, 'dn1', { date: new Date('2025-03-05') }, actor,
+    );
+    expect(r.update).toHaveBeenCalledWith('dn1', {
+      date: new Date('2025-03-05'),
+      number: 'BL-2025-0042',
+    });
+  });
+
+  it('keeps the number when the year is unchanged', async () => {
+    const r = repo();
+    r.findDetail.mockResolvedValue(detail({ date: new Date('2026-08-10') }));
+    r.update.mockResolvedValue(detail());
+    await makeSvc(r, products(), ledger(), dbAllow(true)).update(
+      BID, 'dn1', { date: new Date('2026-01-02') }, actor,
+    );
+    expect(r.update.mock.calls[0]![1]).toEqual({ date: new Date('2026-01-02') });
+  });
+
+  it('ignores the date when back-dating is disabled', async () => {
+    const r = repo();
+    r.findDetail.mockResolvedValue(detail());
+    r.update.mockResolvedValue(detail());
+    await makeSvc(r, products(), ledger(), dbAllow(false)).update(
+      BID, 'dn1', { date: new Date('2020-01-01'), notes: 'x' }, actor,
+    );
+    expect(r.update.mock.calls[0]![1]).toEqual({ notes: 'x' });
+  });
 });
 
 describe('DeliveryNotesService.sign', () => {
@@ -318,6 +371,56 @@ describe('DeliveryNotesService.sign', () => {
       }),
     );
     expect(r.markSigned).toHaveBeenCalled();
+  });
+
+  it('sign(out) with explicit warehouseId posts to it and skips default lookup', async () => {
+    const r = repo();
+    r.findDefaultWarehouseId.mockResolvedValue(null);
+    r.findDetail.mockResolvedValue(
+      detail({
+        type: 'out',
+        lines: [{ id: 'l1', productId: PROD, label: 'Coca 33cl', ordered: 10, sent: 4, unitPrice: 0 }],
+      }),
+    );
+    const l = ledger();
+    await makeSvc(r, products(), l).sign(BID, 'dn1', actor, 'wh-chosen');
+    expect(l.post).toHaveBeenCalledWith(
+      expect.objectContaining({
+        lines: [{ productId: PROD, warehouseId: 'wh-chosen', delta: -4 }],
+      }),
+    );
+    expect(r.findDefaultWarehouseId).not.toHaveBeenCalled();
+  });
+
+  it('sign(out) rejects an unknown/foreign warehouseId and posts nothing', async () => {
+    const r = repo();
+    r.warehouseExists.mockResolvedValue(false);
+    r.findDetail.mockResolvedValue(
+      detail({
+        type: 'out',
+        lines: [{ id: 'l1', productId: PROD, label: 'Coca 33cl', ordered: 10, sent: 4, unitPrice: 0 }],
+      }),
+    );
+    const l = ledger();
+    await expect(makeSvc(r, products(), l).sign(BID, 'dn1', actor, 'wh-foreign')).rejects.toThrow(
+      NotFoundError,
+    );
+    expect(l.post).not.toHaveBeenCalled();
+    expect(r.markSigned).not.toHaveBeenCalled();
+  });
+
+  it('sign(out) with no warehouseId and no default throws no_default_warehouse', async () => {
+    const r = repo();
+    r.findDefaultWarehouseId.mockResolvedValue(null);
+    r.findDetail.mockResolvedValue(
+      detail({
+        type: 'out',
+        lines: [{ id: 'l1', productId: PROD, label: 'Coca 33cl', ordered: 10, sent: 4, unitPrice: 0 }],
+      }),
+    );
+    await expect(makeSvc(r, products(), ledger()).sign(BID, 'dn1', actor)).rejects.toBeInstanceOf(
+      ValidationError,
+    );
   });
 
   it('sign(in_) posts positive ledger lines', async () => {

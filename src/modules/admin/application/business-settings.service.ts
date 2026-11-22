@@ -21,7 +21,7 @@ export class BusinessSettingsService {
     return id;
   }
 
-  private business<C extends 'enabled_vat_rates' | 'multi_warehouse' | 'logo'>(col: C) {
+  private business<C extends 'enabled_vat_rates' | 'multi_warehouse' | 'bons_allow_date' | 'logo'>(col: C) {
     return this.db.q
       .selectFrom('app.businesses')
       .select(col)
@@ -58,6 +58,22 @@ export class BusinessSettingsService {
       .returning('multi_warehouse')
       .executeTakeFirstOrThrow();
     return { multiWarehouse: b.multi_warehouse };
+  }
+
+  async getBonsAllowDate(): Promise<{ bonsAllowDate: boolean }> {
+    const b = await this.business('bons_allow_date');
+    if (!b) throw new DomainError('not_found', 'Business not found', 404);
+    return { bonsAllowDate: b.bons_allow_date };
+  }
+
+  async setBonsAllowDate(enabled: boolean): Promise<{ bonsAllowDate: boolean }> {
+    const b = await this.db.q
+      .updateTable('app.businesses')
+      .set({ bons_allow_date: enabled })
+      .where('id', '=', this.businessId())
+      .returning('bons_allow_date')
+      .executeTakeFirstOrThrow();
+    return { bonsAllowDate: b.bons_allow_date };
   }
 
   async uploadLogo(buffer: Buffer): Promise<{ logoPath: string }> {

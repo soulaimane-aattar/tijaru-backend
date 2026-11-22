@@ -102,6 +102,8 @@ export interface ListResult {
 }
 
 export interface DeliveryUpdateData {
+  date?: Date;
+  number?: string;
   customerId?: string | null;
   supplierId?: string | null;
   sourceRef?: string | null;
@@ -144,6 +146,9 @@ export abstract class DeliveryNotesRepository {
    * itself carries no warehouseId). Part of the caller's transaction.
    */
   abstract findDefaultWarehouseId(businessId: string): Promise<string | null>;
+
+  /** True when the warehouse exists, is not deleted and belongs to the current tenant. */
+  abstract warehouseExists(id: string): Promise<boolean>;
 }
 
 /**

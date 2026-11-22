@@ -243,6 +243,7 @@ export class AuthService {
         enabledVatRates: [0, 7, 10, 14, 20],
         multiWarehouse: true,
         bonsAffectStock: true,
+        bonsAllowDate: false,
         defaultVatRate: 20,
       };
     }
@@ -264,6 +265,7 @@ export class AuthService {
       enabledVatRates: business?.enabledVatRates ?? [0, 7, 10, 14, 20],
       multiWarehouse: business?.multiWarehouse ?? true,
       bonsAffectStock: business?.bonsAffectStock ?? true,
+      bonsAllowDate: business?.bonsAllowDate ?? false,
       defaultVatRate: business?.defaultVatRate ?? 20,
     };
   }

@@ -99,7 +99,7 @@ export class DeliveryNotesService {
         );
       }
     }
-    const date = input.date ?? new Date();
+    const date = (await this.bonsAllowDate(actor.businessId)) && input.date ? input.date : new Date();
     const status = statusFromLines(input.lines, input.status);
     const number = await this.nextNumber(actor.businessId, input.type, date.getFullYear());
     const lines: DeliveryLineData[] = await Promise.all(
@@ -128,6 +128,16 @@ export class DeliveryNotesService {
     return this.toResponse(created);
   }
 
+  /** Back-dating is opt-in per business (Settings, or platform console). Off → bons are dated now. */
+  private async bonsAllowDate(businessId: string): Promise<boolean> {
+    const biz = await this.db.q
+      .selectFrom('app.businesses')
+      .select('bons_allow_date')
+      .where('id', '=', businessId)
+      .executeTakeFirst();
+    return biz?.bons_allow_date ?? false;
+  }
+
   async update(
     businessId: string,
     id: string,
@@ -147,6 +157,15 @@ export class DeliveryNotesService {
     const changes: Record<string, { old: unknown; new: unknown }> = {};
     const updateData: Parameters<typeof this.repo.update>[1] = {};
 
+    if (input.date !== undefined && (await this.bonsAllowDate(businessId))) {
+      updateData.date = input.date;
+      changes.date = { old: existing.date, new: input.date };
+      // Numbers are per-year sequences: moving a bon to another year re-issues its number there.
+      if (input.date.getFullYear() !== existing.date.getFullYear()) {
+        updateData.number = await this.nextNumber(businessId, existing.type, input.date.getFullYear());
+        changes.number = { old: existing.number, new: updateData.number };
+      }
+    }
     if (input.customerId !== undefined) {
       updateData.customerId = input.customerId ?? null;
       if (input.customerId !== existing.customerId) {
@@ -323,7 +342,7 @@ export class DeliveryNotesService {
    * decrement enforces availability: an insufficient-stock BL rejects the
    * whole transaction (nothing is marked signed).
    */
-  async sign(businessId: string, id: string, actor: AuthUser): Promise<void> {
+  async sign(businessId: string, id: string, actor: AuthUser, inputWarehouseId?: string): Promise<void> {
     const inv = await this.repo.findDetail(businessId, id);
     if (!inv) throw new NotFoundError('DeliveryNote', id);
     if (inv.signed) return;
@@ -339,7 +358,11 @@ export class DeliveryNotesService {
       if (stockEnabled && inv.type !== 'order') {
         const linesToPost = inv.lines.filter((l) => l.sent > 0);
         if (linesToPost.length > 0) {
-          const warehouseId = await this.repo.findDefaultWarehouseId(businessId);
+          if (inputWarehouseId && !(await this.repo.warehouseExists(inputWarehouseId))) {
+            throw new NotFoundError('Warehouse', inputWarehouseId);
+          }
+          const warehouseId =
+            inputWarehouseId ?? (await this.repo.findDefaultWarehouseId(businessId));
           if (!warehouseId) throw new ValidationError('no_default_warehouse');
           const direction = inv.type === 'out' ? -1 : 1;
           const reason = inv.type === 'out' ? 'vente' : inv.type === 'in_' ? 'achat' : 'retour';

@@ -380,12 +380,14 @@ export class PlatformAdminService {
       enabledVatRates?: number[] | undefined;
       defaultVatRate?: number | undefined;
       bonsAffectStock?: boolean | undefined;
+      bonsAllowDate?: boolean | undefined;
     },
   ): Promise<{
     multiWarehouse: boolean;
     enabledVatRates: number[];
     defaultVatRate: number;
     bonsAffectStock: boolean;
+    bonsAllowDate: boolean;
   }> {
     const biz = await this.biz(id);
     const setBiz = (set: Updateable<DB['app.businesses']>) =>
@@ -459,6 +461,11 @@ export class PlatformAdminService {
       details.push(`bons-affect-stock: ${input.bonsAffectStock ? 'on' : 'off'}`);
     }
 
+    if (input.bonsAllowDate !== undefined && input.bonsAllowDate !== biz.bons_allow_date) {
+      await setBiz({ bons_allow_date: input.bonsAllowDate });
+      details.push(`bons-allow-date: ${input.bonsAllowDate ? 'on' : 'off'}`);
+    }
+
     if (details.length) {
       await this.audit({
         action: 'update-settings',
@@ -470,7 +477,7 @@ export class PlatformAdminService {
 
     const fresh = await this.q
       .selectFrom('app.businesses')
-      .select(['multi_warehouse', 'enabled_vat_rates', 'default_vat_rate', 'bons_affect_stock'])
+      .select(['multi_warehouse', 'enabled_vat_rates', 'default_vat_rate', 'bons_affect_stock', 'bons_allow_date'])
       .where('id', '=', id)
       .executeTakeFirstOrThrow();
     return {
@@ -478,6 +485,7 @@ export class PlatformAdminService {
       enabledVatRates: fresh.enabled_vat_rates,
       defaultVatRate: fresh.default_vat_rate,
       bonsAffectStock: fresh.bons_affect_stock,
+      bonsAllowDate: fresh.bons_allow_date,
     };
   }
 

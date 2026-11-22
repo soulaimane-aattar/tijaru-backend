@@ -31,6 +31,8 @@ import {
   PatchRoleSchema,
   type PatchSecurityPolicyInput,
   PatchSecurityPolicySchema,
+  type SetBonsAllowDateInput,
+  SetBonsAllowDateSchema,
   type SetMultiWarehouseInput,
   SetMultiWarehouseSchema,
 } from './dto/admin.dto';
@@ -75,6 +77,20 @@ export class AdminController {
     @Body(new ZodValidationPipe(SetMultiWarehouseSchema)) body: SetMultiWarehouseInput,
   ): Promise<unknown> {
     return this.settings.setMultiWarehouse(body.multiWarehouse);
+  }
+
+  @Get('bons-allow-date')
+  @RequireCap('settings.manage')
+  getBonsAllowDate(): Promise<unknown> {
+    return this.settings.getBonsAllowDate();
+  }
+
+  @Patch('bons-allow-date')
+  @RequireCap('settings.manage')
+  setBonsAllowDate(
+    @Body(new ZodValidationPipe(SetBonsAllowDateSchema)) body: SetBonsAllowDateInput,
+  ): Promise<unknown> {
+    return this.settings.setBonsAllowDate(body.bonsAllowDate);
   }
 
   // ─── Roles ───────────────────────────────────────────────────────────────

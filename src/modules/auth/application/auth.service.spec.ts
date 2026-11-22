@@ -302,6 +302,7 @@ describe('AuthService', () => {
         enabledVatRates: [0, 20],
         multiWarehouse: false,
         bonsAffectStock: false,
+        bonsAllowDate: true,
         defaultVatRate: 0,
       });
       repo.findBusinessModules.mockResolvedValue([
@@ -316,6 +317,7 @@ describe('AuthService', () => {
         enabledVatRates: [0, 20],
         multiWarehouse: false,
         bonsAffectStock: false,
+        bonsAllowDate: true,
         defaultVatRate: 0,
       });
     });

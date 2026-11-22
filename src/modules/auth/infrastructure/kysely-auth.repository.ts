@@ -227,7 +227,7 @@ export class KyselyAuthRepository extends AuthRepository {
   async findBusinessById(businessId: string): Promise<BusinessSubscriptionView | null> {
     const b = await this.db.admin
       .selectFrom('app.businesses')
-      .select(['plan', 'subscription_end', 'enabled_vat_rates', 'multi_warehouse', 'bons_affect_stock', 'default_vat_rate'])
+      .select(['plan', 'subscription_end', 'enabled_vat_rates', 'multi_warehouse', 'bons_affect_stock', 'bons_allow_date', 'default_vat_rate'])
       .where('id', '=', businessId)
       .executeTakeFirst();
     return b ? (camelRow(b) as unknown as BusinessSubscriptionView) : null;

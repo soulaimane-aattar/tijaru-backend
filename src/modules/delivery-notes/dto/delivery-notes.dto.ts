@@ -64,14 +64,14 @@ export const UpdateSentSchema = z.object({
 });
 export type UpdateSentInput = z.infer<typeof UpdateSentSchema>;
 
-export const SignSchema = z.object({});
-export type SignInput = z.infer<typeof SignSchema>;
-
 /** Object wrapper so the body survives the global class-validator whitelist pipe. */
 export const SetStatusSchema = z.object({
   status: DeliveryNoteStatusSchema,
 });
 export type SetStatusInput = z.infer<typeof SetStatusSchema>;
+
+export const SignSchema = z.object({ warehouseId: z.string().min(1).optional() }).default({});
+export type SignInput = z.infer<typeof SignSchema>;
 
 export const BonPaymentMethodSchema = z.enum(['cash', 'card', 'transfer', 'other']);
 export type BonPaymentMethod = z.infer<typeof BonPaymentMethodSchema>;
@@ -97,6 +97,7 @@ export const CreateReturnSchema = z.object({
 export type CreateReturnInput = z.infer<typeof CreateReturnSchema>;
 
 export const UpdateDeliveryNoteSchema = z.object({
+  date: z.coerce.date().optional(),
   customerId: z.string().cuid().optional(),
   supplierId: z.string().cuid().optional(),
   sourceRef: z.string().max(60).optional(),

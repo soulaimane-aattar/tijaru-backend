@@ -33,6 +33,8 @@ import {
   CreateReturnSchema,
   SetStatusSchema,
   type SetStatusInput,
+  SignSchema,
+  type SignInput,
   type ListDeliveryNotesQuery,
   ListDeliveryNotesQuerySchema,
   type UpdateDeliveryNoteInput,
@@ -126,8 +128,12 @@ export class DeliveryNotesController {
   @Post(':id/sign')
   @RequireCap('po.manage')
   @HttpCode(204)
-  async sign(@Param('id') id: string, @CurrentUser() user: AuthUser): Promise<void> {
-    await this.svc.sign(this.bid(), id, user);
+  async sign(
+    @Param('id') id: string,
+    @Body(new ZodValidationPipe(SignSchema)) body: SignInput,
+    @CurrentUser() user: AuthUser,
+  ): Promise<void> {
+    await this.svc.sign(this.bid(), id, user, body.warehouseId);
   }
 
   /** Record a payment (partial or full) against a delivery note. */

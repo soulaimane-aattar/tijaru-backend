@@ -32,6 +32,10 @@ export class KyselyDeliveryNotesRepository extends DeliveryNotesRepository {
       .select('number')
       .where('business_id', '=', businessId)
       .where('number', 'like', `${escapeLike(prefix)}%`)
+      // Longest first, then lexicographic: a plain string sort ranks a legacy
+      // "BL-2026-005" above "BL-2026-0006", so the next number was 0006 again
+      // and every create failed on the unique index (500).
+      .orderBy(sql`length(number)`, 'desc')
       .orderBy('number', 'desc')
       .limit(1)
       .executeTakeFirst();
@@ -80,6 +84,8 @@ export class KyselyDeliveryNotesRepository extends DeliveryNotesRepository {
         .updateTable('app.delivery_notes')
         .set({
           updatedAt: new Date(),
+          ...(data.date !== undefined ? { date: data.date } : {}),
+          ...(data.number !== undefined ? { number: data.number } : {}),
           ...(data.customerId !== undefined ? { customer_id: data.customerId } : {}),
           ...(data.supplierId !== undefined ? { supplier_id: data.supplierId } : {}),
           ...(data.sourceRef !== undefined ? { source_ref: data.sourceRef } : {}),
@@ -294,6 +300,17 @@ export class KyselyDeliveryNotesRepository extends DeliveryNotesRepository {
       .limit(1)
       .executeTakeFirst();
     return wh?.id ?? null;
+  }
+
+  async warehouseExists(id: string): Promise<boolean> {
+    const w = await this.db.q
+      .selectFrom('app.warehouses')
+      .select('id')
+      .where('business_id', '=', this.db.businessId)
+      .where('deletedAt', 'is', null)
+      .where('id', '=', id)
+      .executeTakeFirst();
+    return w !== undefined;
   }
 
   async addPayment(data: PaymentCreateData): Promise<PaymentRow> {
