@@ -23,6 +23,13 @@
 
 ## Log
 
+### 2026-11-22 — Mobile: animated onboarding illustrations
+
+- **Step:** `mobile/src/ui/onboarding-illustrations.tsx` rebuilt with Reanimated. Stock: 5 boxes start scattered/tilted and fly one by one into their shelf slots (native `Animated.View`s — SVG props animate on the JS thread and stuttered; 2.2 s ease-out per box, 1 s stagger, hop arc). POS/Reports: staggered entrances, idle loops, trend-line draw-in. Tap replays; slide plays when `active`. `tutorial.tsx` passes `active`; render-time ref reads replaced with `useState` initialisers. Mobile commit `f2750c2`.
+- **Result:** ✅ `tsc` clean and eslint clean on both files (were: 3 `rules-of-hooks` + pre-existing `react-hooks/refs` errors). iOS sim: slide 1 renders, box seen mid-flight (tilted, landing), idle loop moving, no Metro errors. ❌ NOT verified: full box sequence, POS and Reports slides, smoothness (screenshots/scripted taps could not capture motion; user reported earlier JS-thread version "not smooth/not good", native-view rewrite not yet confirmed by user).
+- **Decisions:** none.
+- **Next:** user to eyeball slide 1 on sim/device; if still choppy, move POS/Reports off SVG props too (or Lottie). Tune `FLY_MS` / `STAGGER_MS`.
+
 ### 2026-11-16 — Mobile: POS screen no longer calls the API when the POS module is off
 
 - **Step:** `usePosSession(enabled)`; `app/pos/index.tsx` reads `modules.includes('pos')`, skips the session query and `<Redirect>`s to home when off. Cause: `GET /pos/sessions/current` → `403 module_disabled:pos` logged as an error twice per open (home / more already hide POS; a deep link, stale route or dev reload still reached the screen).
