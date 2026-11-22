@@ -91,11 +91,43 @@ export class ProductsService {
     return product;
   }
 
-  async create(input: CreateProductInput): Promise<unknown> {
+  /**
+   * Optional opening stock goes through the ledger (not a raw stock_levels
+   * insert) so it shows in movement history and seeds avgCost from `purchase`.
+   */
+  async create(user: AuthUser, input: CreateProductInput): Promise<unknown> {
     if (await this.products.hasBarcodeOrSkuConflict(input.barcode, input.sku)) {
       throw new ConflictError('Barcode or SKU already in use');
     }
-    return this.products.create(input);
+
+    const opening = new Map<string, number>();
+    for (const s of input.stock) {
+      if (s.qty > 0) opening.set(s.warehouseId, (opening.get(s.warehouseId) ?? 0) + s.qty);
+    }
+    for (const warehouseId of opening.keys()) {
+      if (!(await this.products.warehouseExists(warehouseId))) {
+        throw new NotFoundError('Warehouse', warehouseId);
+      }
+    }
+
+    return this.db.tx(async () => {
+      const created = (await this.products.create({ ...input, stock: [] })) as { id: string };
+      if (opening.size === 0) return created;
+      await this.ledger.post({
+        businessId: user.businessId,
+        userId: user.id,
+        type: 'in',
+        reason: 'ajustement',
+        ref: 'stock initial',
+        lines: [...opening].map(([warehouseId, delta]) => ({
+          productId: created.id,
+          warehouseId,
+          delta,
+          unitCost: input.purchase,
+        })),
+      });
+      return this.products.findDetail(created.id);
+    });
   }
 
   async update(id: string, input: UpdateProductInput): Promise<unknown> {

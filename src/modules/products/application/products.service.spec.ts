@@ -3,7 +3,7 @@ import type { Db } from '../../../database';
 import type { StockLedgerService } from '../../stock-ledger/application/stock-ledger.service';
 import type { ProductsRepository } from '../domain/products.repository';
 import type { AdjustProductInput } from '../dto/adjust.dto';
-import type { UpdateProductInput } from '../dto/product.dto';
+import type { CreateProductInput, UpdateProductInput } from '../dto/product.dto';
 
 import { ProductsService } from './products.service';
 
@@ -60,6 +60,54 @@ describe('ProductsService.update — no longer accepts stock', () => {
     expect(repo.update).toHaveBeenCalledTimes(1);
     // Repo contract no longer takes a third (stock) argument.
     expect(repo.update.mock.calls[0]?.length).toBe(2);
+  });
+});
+
+describe('ProductsService.create — optional opening stock', () => {
+  const base = { purchase: 12, stock: [] } as unknown as CreateProductInput;
+
+  const setup = () => {
+    const repo = mockRepo();
+    const ledger = mockLedger();
+    repo.create.mockResolvedValue({ id: 'new1' } as never);
+    repo.findDetail.mockResolvedValue({ id: 'new1', stockLevels: [] } as never);
+    return { repo, ledger, svc: new ProductsService(repo, ledger, mockDb(), {} as never) };
+  };
+
+  it('without stock: creates the product and posts nothing', async () => {
+    const { repo, ledger, svc } = setup();
+    await svc.create(actor, base);
+    expect(ledger.post).not.toHaveBeenCalled();
+    expect(repo.create).toHaveBeenCalledWith(expect.objectContaining({ stock: [] }));
+  });
+
+  it('with stock: posts one "in" ledger line per warehouse (merged, qty 0 dropped) seeded with purchase cost', async () => {
+    const { repo, ledger, svc } = setup();
+    await svc.create(actor, {
+      ...base,
+      stock: [
+        { warehouseId: 'wh1', qty: 5 },
+        { warehouseId: 'wh1', qty: 3 },
+        { warehouseId: 'wh2', qty: 0 },
+      ],
+    });
+    expect(repo.create).toHaveBeenCalledWith(expect.objectContaining({ stock: [] }));
+    expect(ledger.post).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'in',
+        lines: [{ productId: 'new1', warehouseId: 'wh1', delta: 8, unitCost: 12 }],
+      }),
+    );
+  });
+
+  it('rejects an unknown warehouse before creating anything', async () => {
+    const { repo, ledger, svc } = setup();
+    repo.warehouseExists.mockResolvedValue(false);
+    await expect(
+      svc.create(actor, { ...base, stock: [{ warehouseId: 'nope', qty: 2 }] }),
+    ).rejects.toBeInstanceOf(NotFoundError);
+    expect(repo.create).not.toHaveBeenCalled();
+    expect(ledger.post).not.toHaveBeenCalled();
   });
 });
 

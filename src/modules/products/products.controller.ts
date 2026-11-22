@@ -79,8 +79,8 @@ export class ProductsController {
   @RequireCap('products.create')
   @EnforceLimit('products')
   @UsePipes(new ZodValidationPipe(CreateProductSchema))
-  create(@Body() body: CreateProductInput): Promise<unknown> {
-    return this.products.create(body);
+  create(@Body() body: CreateProductInput, @CurrentUser() user: AuthUser): Promise<unknown> {
+    return this.products.create(user, body);
   }
 
   @Patch(':id')
