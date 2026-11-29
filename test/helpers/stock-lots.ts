@@ -107,11 +107,11 @@ export async function topUpOpeningLots(db = testDb): Promise<void> {
     WHERE s.gap > 0`.execute(db);
 }
 
-/** POSTs a one-line POS ticket (card) selling `qty` of the product at `priceHt` (set as the product's sale price). */
+/** POSTs a one-line POS ticket (card) selling `qty` of the product at `priceHt` (set as the product's sale price); `discount` = ticket discount, TTC amount. */
 export async function sellViaPosRaw(
   ctx: LotsCtx,
   productId: string,
-  o: { qty: number; priceHt: number },
+  o: { qty: number; priceHt: number; discount?: number },
 ) {
   await testDb
     .updateTable('app.products')
@@ -124,6 +124,7 @@ export async function sellViaPosRaw(
     .send({
       warehouseId: ctx.warehouseId,
       lines: [{ productId, qty: o.qty }],
+      ...(o.discount !== undefined ? { discount: o.discount } : {}),
       payment: { method: 'card' },
     });
 }
@@ -132,7 +133,7 @@ export async function sellViaPosRaw(
 export async function sellViaPos(
   ctx: LotsCtx,
   productId: string,
-  o: { qty: number; priceHt: number },
+  o: { qty: number; priceHt: number; discount?: number },
 ) {
   const res = await sellViaPosRaw(ctx, productId, o);
   if (res.status !== 201) throw { status: res.status, body: res.body };

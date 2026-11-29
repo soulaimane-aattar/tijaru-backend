@@ -268,6 +268,8 @@ describe('Stock lots (e2e)', () => {
             payment: { method: 'card' },
           });
       const statuses: number[] = [];
+      const ab: number[] = [];
+      const ba: number[] = [];
       for (let i = 0; i < 10; i++) {
         const rs = await Promise.all([
           move(a.id, ctx.warehouseId, wh2, 1),
@@ -278,9 +280,13 @@ describe('Stock lots (e2e)', () => {
           ticket([b.id, a.id]),
         ]);
         statuses.push(...rs.map((r) => r.status));
+        ab.push(rs[4]!.status);
+        ba.push(rs[5]!.status);
       }
-      expect(statuses.filter((s) => s !== 201 && s !== 409 && s !== 422)).toEqual([]);
-      expect(statuses.filter((s) => s === 201).length).toBeGreaterThan(0);
+      // Stock never runs out here (500 each), so the only tolerated failure is a 409 conflict.
+      expect(statuses.filter((s) => s !== 201 && s !== 409)).toEqual([]);
+      expect(ab).toContain(201);
+      expect(ba).toContain(201);
       expect(await invariantViolations([a.id, b.id])).toEqual([]);
     });
   });
@@ -466,6 +472,19 @@ describe('Stock lots (e2e)', () => {
       await testDb.updateTable('app.products').set({ vat: 0 }).where('id', '=', m.id).execute();
       const mv = await sellViaPos(ctx, m.id, { qty: 1, priceHt: 24 });
       expect(mv.unit_price).toBe('24.0000');
+    });
+
+    it('POS prorates the ticket discount into the price excluding VAT', async () => {
+      const m = await seedProduct(ctx, { purchase: 10, stock: [{ warehouseId: wh, qty: 5 }] });
+      const mv = await sellViaPos(ctx, m.id, { qty: 1, priceHt: 20, discount: 2.4 }); // 24 TTC − 10%
+      expect(mv.unit_price).toBe('18.0000');
+    });
+
+    it('POS discount proration with vat 0', async () => {
+      const m = await seedProduct(ctx, { purchase: 10, stock: [{ warehouseId: wh, qty: 5 }] });
+      await testDb.updateTable('app.products').set({ vat: 0 }).where('id', '=', m.id).execute();
+      const mv = await sellViaPos(ctx, m.id, { qty: 1, priceHt: 24, discount: 2.4 });
+      expect(mv.unit_price).toBe('21.6000');
     });
   });
 
@@ -675,6 +694,111 @@ describe('Stock lots (e2e)', () => {
         .expect(201);
       expect(await totalValue()).toBe(v0);
       expect(await rowOf(t.id)).toBeUndefined(); // no sale, no loss, no row
+    });
+
+    it('lots API and margins classify the same movements the same way', async () => {
+      const m = await seedProduct(ctx, { purchase: 10, stock: [{ warehouseId: ctx.warehouseId, qty: 10 }] });
+      await stockIn(ctx, m.id, 10, 14);
+      const out = (reason: string, qty: number) =>
+        api(app)
+          .post('/api/v1/movements')
+          .set(bearer(ctx.token))
+          .send({ type: 'out', reason, productId: m.id, warehouseId: ctx.warehouseId, qty })
+          .expect(201);
+      await sellViaPos(ctx, m.id, { qty: 4, priceHt: 20 }); // priced sale, 4@10
+      await out('vente', 2); // priceless sale, 2@10
+      await out('casse', 1); // loss, 1@10
+      await out('achat', 2); // odd manual out: priceless, not a sale → loss, 2@10
+      const customerId = (await testDb.selectFrom('app.customers').select('id').executeTakeFirstOrThrow()).id;
+      const bl = await api(app)
+        .post('/api/v1/delivery-notes')
+        .set(bearer(ctx.token))
+        .send({ type: 'out', customerId, lines: [{ productId: m.id, label: 'x', ordered: 3, sent: 3, unitPrice: 25 }] })
+        .expect(201);
+      await api(app).post(`/api/v1/delivery-notes/${bl.body.id}/sign`).set(bearer(ctx.token)).send({}).expect(204);
+      await api(app)
+        .post(`/api/v1/delivery-notes/${bl.body.id}/return`)
+        .set(bearer(ctx.token))
+        .send({ lines: [{ lineId: bl.body.lines[0].id, qty: 2 }] })
+        .expect(201);
+
+      type Lot = { origin: string; unitCost: number; soldQty: number; cogs: number; lostQty: number };
+      const lots = (await get(`/products/${m.id}/lots`)).body.lots as Lot[];
+      const row = (await rowOf(m.id)) as unknown as {
+        qtySold: number; cogs: number; lossQty: number; lossCost: number;
+      };
+      const returned = lots.filter((l) => l.origin === 'return');
+      const returnQty = 2;
+      const returnCost = returned.reduce((s, l) => s + returnQty * l.unitCost, 0);
+      const sum = (f: (l: Lot) => number) => lots.reduce((s, l) => s + f(l), 0);
+      // Lots report gross sales (a return opens a new lot, it does not un-sell the old one); margins net returns out.
+      expect(sum((l) => l.soldQty)).toBeCloseTo(row.qtySold + returnQty, 3); // 9 = 7 + 2
+      expect(sum((l) => l.cogs)).toBeCloseTo(row.cogs + returnCost, 2); // 98
+      expect(sum((l) => l.lostQty)).toBeCloseTo(row.lossQty, 3); // 3 (casse + achat-out)
+      expect(sum((l) => l.lostQty * l.unitCost)).toBeCloseTo(row.lossCost, 2); // 30
+      expect(row).toMatchObject({ qtySold: 7, lossQty: 3, lossCost: 30 });
+    });
+  });
+
+  describe('purchase cost visibility', () => {
+    let reportsOnlyToken: string;
+    let hassanId: string;
+    let vp: { id: string };
+    const overrides = (o: Record<string, unknown>) =>
+      api(app).patch(`/api/v1/admin/users/${hassanId}/overrides`).set(bearer(ctx.token)).send({ overrides: o }).expect(200);
+    const hasKey = (v: unknown, key: string): boolean =>
+      Array.isArray(v)
+        ? v.some((x) => hasKey(x, key))
+        : v !== null && typeof v === 'object' && Object.entries(v).some(([k, x]) => k === key || hasKey(x, key));
+
+    beforeAll(async () => {
+      vp = await seedProduct(ctx, { purchase: 10, stock: [{ warehouseId: ctx.warehouseId, qty: 20 }] });
+      await stockIn(ctx, vp.id, 5, 12);
+      hassanId = (await login(app, 'stockkeeper')).userId;
+      await overrides({ 'reports.view': true }); // stockkeeper + reports.view, still no viewPurchasePrice
+      reportsOnlyToken = (await login(app, 'stockkeeper')).accessToken;
+    });
+
+    afterAll(async () => {
+      await overrides({ 'reports.view': 'role' });
+    });
+
+    it('movements hide unitCost from roles without products.viewPurchasePrice', async () => {
+      const cashier = (await login(app, 'cashier')).accessToken;
+      const list = (await api(app).get(`/api/v1/movements?productId=${vp.id}`).set(bearer(cashier)).expect(200)).body;
+      expect(list.items.length).toBeGreaterThan(0);
+      expect(hasKey(list, 'unitCost')).toBe(false);
+      expect(list.items[0]).toHaveProperty('qty');
+      const posted = await api(app)
+        .post('/api/v1/movements')
+        .set(bearer(cashier))
+        .send({ type: 'out', reason: 'casse', productId: vp.id, warehouseId: ctx.warehouseId, qty: 1 })
+        .expect(201);
+      expect(posted.body).toHaveProperty('id');
+      expect(hasKey(posted.body, 'unitCost')).toBe(false);
+    });
+
+    it('movements keep unitCost for roles with products.viewPurchasePrice', async () => {
+      const manager = (await login(app, 'manager')).accessToken;
+      const list = (await api(app).get(`/api/v1/movements?productId=${vp.id}&type=in`).set(bearer(manager)).expect(200)).body;
+      expect(list.items.find((i: { qty: number }) => i.qty === 5)).toMatchObject({ unitCost: '12.0000' });
+    });
+
+    it('reports strip purchase cost for reports.view holders without the capability', async () => {
+      const top = (await api(app).get('/api/v1/reports/top?days=30').set(bearer(reportsOnlyToken)).expect(200)).body;
+      expect(hasKey(top, 'unitCost')).toBe(false);
+      const low = (await api(app).get('/api/v1/reports/low-stock').set(bearer(reportsOnlyToken)).expect(200)).body;
+      expect(hasKey(low, 'purchase')).toBe(false);
+      const lowOwner = (await api(app).get('/api/v1/reports/low-stock').set(bearer(ctx.token)).expect(200)).body;
+      if ((lowOwner as unknown[]).length > 0) expect(hasKey(lowOwner, 'purchase')).toBe(true);
+    });
+
+    it('margins require reports.view and products.viewPurchasePrice; value stays reports.view', async () => {
+      await api(app).get('/api/v1/reports/margins?days=30').set(bearer(reportsOnlyToken)).expect(403);
+      await api(app).get('/api/v1/reports/value').set(bearer(reportsOnlyToken)).expect(200);
+      await api(app).get('/api/v1/reports/margins?days=30').set(bearer((await login(app, 'manager')).accessToken)).expect(200);
+      await api(app).get('/api/v1/reports/margins?days=30').set(bearer(ctx.token)).expect(200);
+      await api(app).get('/api/v1/reports/margins?days=30').set(bearer((await login(app, 'cashier')).accessToken)).expect(403);
     });
   });
 });
