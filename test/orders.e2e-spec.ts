@@ -4,6 +4,7 @@ import type { INestApplication } from '@nestjs/common';
 import { newId } from '../src/database/ids';
 
 import { closeTestDb, testDb } from './helpers/db';
+import { topUpOpeningLots } from './helpers/stock-lots';
 import { createTenant } from './helpers/tenant';
 import { api, bearer, bootTestApp, login, seedFresh } from './helpers/test-app';
 
@@ -76,6 +77,7 @@ describe('Marketplace orders — lifecycle (e2e)', () => {
       .insertInto('app.stock_levels')
       .values({ productId, warehouseId, businessId: sellerBusinessId, qty: 500, updatedAt: new Date() })
       .execute();
+    await topUpOpeningLots();
 
     const group = await testDb
       .insertInto('app.price_groups')

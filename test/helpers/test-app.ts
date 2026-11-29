@@ -5,6 +5,8 @@ import supertest from 'supertest';
 import { runSeed } from '../../prisma/seed'; // also loads .env (JWT secrets) via prisma/db.ts
 import { AppModule } from '../../src/app.module';
 
+import { topUpOpeningLots } from './stock-lots';
+
 export const DEMO = {
   owner: 'youssef@elamrani.ma',
   admin: 'fatima@elamrani.ma',
@@ -30,6 +32,7 @@ export async function bootTestApp(): Promise<INestApplication> {
 
 export async function seedFresh(): Promise<void> {
   await runSeed({ silent: true });
+  await topUpOpeningLots(); // seed writes stock_levels directly, without lots
 }
 
 export async function login(
