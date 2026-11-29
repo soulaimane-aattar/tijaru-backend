@@ -456,6 +456,8 @@ export class KyselyDeliveryNotesRepository extends DeliveryNotesRepository {
     const row = await this.db.q
       .selectFrom('app.movements')
       .select(sql<string | null>`sum(qty * unit_cost) / nullif(sum(qty), 0)`.as('cost'))
+      .where('business_id', '=', this.db.businessId)
+      .where('type', '=', 'out')
       .where('ref', '=', bonNumber)
       .where('productId', '=', productId)
       .where('reason', '=', 'vente')
