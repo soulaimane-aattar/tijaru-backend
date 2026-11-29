@@ -534,10 +534,19 @@ describe('Stock lots (e2e)', () => {
 
     it('requires products.edit to change a cost and isolates tenants', async () => {
       await patch(`/stock-lots/${lotB}`, cashierToken).send({ unitCost: 1 }).expect(403);
-      await get(`/products/${lp.id}/lots`, cashierToken).expect(200); // products.view
       await get(`/products/${lp.id}/lots`, otherToken).expect(404);
       await patch(`/stock-lots/${lotB}`, otherToken).send({ unitCost: 1 }).expect(404);
       expect((await lotsOf(lp.id))[1]!.unit_cost).toBe('14.0000');
+    });
+
+    it('hides costs from roles without products.viewPurchasePrice', async () => {
+      // Intentional change: cashier used to read lots with products.view alone.
+      await get(`/products/${lp.id}/lots`, cashierToken).expect(403);
+      await get(`/products/${lp.id}/lots`, (await login(app, 'stockkeeper')).accessToken).expect(403);
+      await get(`/products/${lp.id}/lots`, (await login(app, 'manager')).accessToken).expect(200);
+      await patch(`/stock-lots/${lotB}`, (await login(app, 'stockkeeper')).accessToken)
+        .send({ unitCost: 14 })
+        .expect(403);
     });
 
     it('validates the body and 404s on an unknown lot', async () => {

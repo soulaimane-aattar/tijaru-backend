@@ -25,7 +25,7 @@ export class StockLotsController {
   constructor(private readonly svc: StockLotsService) {}
 
   @Get('products/:id/lots')
-  @RequireCap('products.view')
+  @RequireCap('products.viewPurchasePrice')
   list(
     @Param('id') id: string,
     @Query(new ZodValidationPipe(ListLotsQuerySchema)) query: ListLotsQuery,
@@ -34,7 +34,7 @@ export class StockLotsController {
   }
 
   @Patch('stock-lots/:id')
-  @RequireCap('products.edit')
+  @RequireCap('products.edit', 'products.viewPurchasePrice')
   updateCost(
     @CurrentUser() user: AuthUser,
     @Param('id') id: string,
