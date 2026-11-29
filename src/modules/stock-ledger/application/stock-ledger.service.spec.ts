@@ -251,16 +251,34 @@ describe('StockLedgerService.post', () => {
       );
       expect(lotOf(out.calls)).toHaveLength(0);
 
-      const t = setup({ existing: { qty: 1, avgCost: 6 } });
-      await t.svc.post(
-        basePost({
-          type: 'transfer',
-          reason: 'transfert',
-          toWarehouseId: WH2,
-          lines: [{ productId: PID, warehouseId: WH, delta: -3 }],
-        }),
-      );
+      // Task 5: dest lot will take the consumed source lots' cost.
+      // Today the destination lot is costed from the destination level's own avgCost...
+      const t = setup({ existing: { qty: 1, avgCost: 6 }, purchase: 9 });
+      const transfer = basePost({
+        type: 'transfer',
+        reason: 'transfert',
+        toWarehouseId: WH2,
+        lines: [{ productId: PID, warehouseId: WH, delta: -3 }],
+      });
+      await t.svc.post(transfer);
       expect(lotOf(t.calls)).toMatchObject([{ warehouse_id: WH2, qty_received: 3, unit_cost: 6 }]);
+
+      // ...or, with no destination level yet, from products.purchase (not the source's cost).
+      const u = setup({ purchase: 9 });
+      await u.svc.post(transfer);
+      expect(lotOf(u.calls)).toMatchObject([{ warehouse_id: WH2, unit_cost: 9 }]);
+    });
+
+    it('rounds lot qty like the stock level and skips lots that round to zero', async () => {
+      const a = setup({ purchase: 1 });
+      await a.svc.post(
+        basePost({ lines: [{ productId: PID, warehouseId: WH, delta: 0.1 + 0.2 }] }),
+      );
+      expect(lotOf(a.calls)).toMatchObject([{ qty_received: 0.3, qty_remaining: 0.3 }]);
+
+      const b = setup({ purchase: 1 });
+      await b.svc.post(basePost({ lines: [{ productId: PID, warehouseId: WH, delta: 0.0004 }] }));
+      expect(lotOf(b.calls)).toHaveLength(0);
     });
   });
 });

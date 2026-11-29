@@ -20,6 +20,7 @@ export class StockLedgerService {
     }
     return this.db.tx(async (q) => {
       const movements: LedgerMovement[] = [];
+      const at = input.date ?? new Date();
       for (const line of input.lines) {
         const cost = await this.applyDelta(q, input.businessId, line);
         // ponytail: transfer destination gets one lot at the resolved cost; Task 5 replaces it with per-slice lots.
@@ -43,7 +44,7 @@ export class StockLedgerService {
             type: input.type,
             reason: input.reason,
             ref: input.ref ?? null,
-            date: input.date ?? new Date(),
+            date: at,
             productId: line.productId,
             warehouseId: line.warehouseId,
             qty: Math.abs(line.delta),
@@ -54,7 +55,6 @@ export class StockLedgerService {
           })
           .returningAll()
           .executeTakeFirstOrThrow();
-        const at = input.date ?? new Date();
         if (cost !== undefined) await this.openLot(q, input, line, cost, row.id, at);
         if (destLine && destCost !== undefined) {
           await this.openLot(q, input, destLine, destCost, row.id, at);
@@ -73,6 +73,8 @@ export class StockLedgerService {
     movementId: string,
     receivedAt: Date,
   ): Promise<void> {
+    const qty = round3(line.delta);
+    if (qty <= 0) return; // level is unchanged by sub-0.001 deltas, so no lot either
     const origin =
       input.type === 'transfer'
         ? 'transfer'
@@ -89,8 +91,8 @@ export class StockLedgerService {
         product_id: line.productId,
         warehouse_id: line.warehouseId,
         origin,
-        qty_received: line.delta,
-        qty_remaining: line.delta,
+        qty_received: qty,
+        qty_remaining: qty,
         unit_cost: unitCost,
         received_at: receivedAt,
         batch: line.batch ?? null,
