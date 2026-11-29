@@ -82,10 +82,13 @@ export class KyselyReportsRepository extends ReportsRepository {
   async findMarginAggregates(since: Date): Promise<MarginAggregateRow[]> {
     const sum = (cond: ReturnType<typeof sql>, expr: ReturnType<typeof sql>) =>
       sql<string>`coalesce(sum(case when ${cond} then ${expr} else 0 end), 0)`;
-    // A 'vente' without price (e.g. manual movement) is still a sale, with zero revenue; pre-migration rows (no cost) stay out.
-    const sale = sql`m.type = 'out' and (m.unit_price is not null or (m.reason = 'vente' and m.unit_cost is not null))`;
-    const ret = sql`m.type = 'in' and m.reason = 'retour'`;
-    const loss = sql`m.type = 'out' and m.unit_price is null and m.reason in ('casse', 'peremption', 'ajustement')`;
+    // Same rule as the lots API (D-060): sale = out with a price or reason 'vente' (zero revenue without
+    // a price); loss = any other priceless out; transfers are neither. Rows without a cost snapshot
+    // (written before migration 015) are left out of every bucket.
+    const costed = sql`m.unit_cost is not null`;
+    const sale = sql`m.type = 'out' and ${costed} and (m.unit_price is not null or m.reason = 'vente')`;
+    const ret = sql`m.type = 'in' and m.reason = 'retour' and ${costed}`;
+    const loss = sql`m.type = 'out' and ${costed} and m.unit_price is null and m.reason <> 'vente'`;
     const qty = sql`m.qty`;
     const rev = sql`m.qty * coalesce(m.unit_price, 0)`;
     const cost = sql`m.qty * coalesce(m.unit_cost, 0)`;

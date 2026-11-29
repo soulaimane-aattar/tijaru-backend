@@ -30,8 +30,9 @@ export class KyselyStockLotsRepository extends StockLotsRepository {
   }
 
   /**
-   * One row per lot; consumption sums come from a lateral GROUP-free aggregate over the lot's own
-   * consumptions. Sold = movements with a price, lost = without; transfers are neither.
+   * One row per lot, with sums over the lot's own consumptions (lateral aggregate). Same rule as the
+   * margins report (D-060): sale = out with a price or reason 'vente' (revenue = price, else 0);
+   * loss = any other priceless out; transfers are neither.
    */
   private lots(where: ReturnType<typeof sql>) {
     const bid = this.db.businessId;
@@ -45,13 +46,14 @@ export class KyselyStockLotsRepository extends StockLotsRepository {
       FROM app.stock_lots l
       JOIN app.warehouses w ON w.id = l.warehouse_id
       LEFT JOIN LATERAL (
-        SELECT sum(c.qty) FILTER (WHERE m.unit_price IS NOT NULL) AS sold_qty,
-               sum(c.qty::numeric * m.unit_price) FILTER (WHERE m.unit_price IS NOT NULL) AS revenue,
-               sum(c.qty::numeric * c.unit_cost) FILTER (WHERE m.unit_price IS NOT NULL) AS cogs,
-               sum(c.qty) FILTER (WHERE m.unit_price IS NULL) AS lost_qty
+        SELECT sum(c.qty) FILTER (WHERE s.sale) AS sold_qty,
+               sum(c.qty::numeric * coalesce(m.unit_price, 0)) FILTER (WHERE s.sale) AS revenue,
+               sum(c.qty::numeric * c.unit_cost) FILTER (WHERE s.sale) AS cogs,
+               sum(c.qty) FILTER (WHERE NOT s.sale) AS lost_qty
         FROM app.lot_consumptions c
         JOIN app.movements m ON m.id = c.movement_id AND m.business_id = c.business_id
-        WHERE c.lot_id = l.id AND c.business_id = ${bid} AND m.type <> 'transfer'
+        CROSS JOIN LATERAL (SELECT m.unit_price IS NOT NULL OR m.reason = 'vente' AS sale) s
+        WHERE c.lot_id = l.id AND c.business_id = ${bid} AND m.type = 'out'
       ) a ON true
       WHERE l.business_id = ${bid} AND ${where}
       ORDER BY l.received_at, l.id`;
