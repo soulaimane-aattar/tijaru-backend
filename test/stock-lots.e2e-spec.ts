@@ -124,11 +124,9 @@ describe('Stock lots (e2e)', () => {
         { qty_remaining: 5 },
       ]);
       expect(await consumptionsOf(mv.id)).toMatchObject([{ qty: 50, unit_cost: '10.0000' }]);
-      expect(mv).toMatchObject({ unit_cost: '10.0000' });
+      // product sale 20 HT + 20% VAT → ticket priceTtc 24 → stored back without VAT
+      expect(mv).toMatchObject({ unit_cost: '10.0000', unit_price: '20.0000' });
     });
-    it.todo(
-      'a POS sale snapshots unit_price = priceHt on the movement (Task 6 wires POS unitPrice)',
-    );
 
     it('a sale spanning two lots records one consumption per lot', async () => {
       const mv = await sellViaPos(ctx, p.id, { qty: 30, priceHt: 20 });
@@ -282,6 +280,179 @@ describe('Stock lots (e2e)', () => {
       expect(statuses.filter((s) => s !== 201 && s !== 409 && s !== 422)).toEqual([]);
       expect(statuses.filter((s) => s === 201).length).toBeGreaterThan(0);
       expect(await invariantViolations([a.id, b.id])).toEqual([]);
+    });
+  });
+
+  describe('callers pass purchase cost and selling price', () => {
+    let wh: string;
+    let supplierId: string;
+    let customerId: string;
+    const movementsOf = (productId: string, ref: string) =>
+      testDb
+        .selectFrom('app.movements')
+        .selectAll()
+        .where('productId', '=', productId)
+        .where('ref', '=', ref)
+        .orderBy('id')
+        .execute();
+    type BonLine = { productId: string; qty: number; price: number };
+    const bon = async (type: 'in_' | 'out', lines: BonLine[]) => {
+      const created = await api(app)
+        .post('/api/v1/delivery-notes')
+        .set(bearer(ctx.token))
+        .send({
+          type,
+          ...(type === 'out' ? { customerId } : { supplierId }),
+          lines: lines.map((l) => ({
+            productId: l.productId,
+            label: 'x',
+            ordered: l.qty,
+            sent: l.qty,
+            unitPrice: l.price,
+          })),
+        })
+        .expect(201);
+      await api(app)
+        .post(`/api/v1/delivery-notes/${created.body.id}/sign`)
+        .set(bearer(ctx.token))
+        .send({})
+        .expect(204);
+      return created.body as { id: string; number: string; lines: { id: string }[] };
+    };
+
+    beforeAll(async () => {
+      wh = ctx.warehouseId;
+      supplierId = (await testDb.selectFrom('app.suppliers').select('id').executeTakeFirstOrThrow())
+        .id;
+      customerId = (await testDb.selectFrom('app.customers').select('id').executeTakeFirstOrThrow())
+        .id;
+    });
+
+    it('manual achat with a price opens a purchase lot at that price', async () => {
+      const m = await seedProduct(ctx, { purchase: 10 });
+      await api(app)
+        .post('/api/v1/movements')
+        .set(bearer(ctx.token))
+        .send({
+          type: 'in',
+          reason: 'achat',
+          productId: m.id,
+          warehouseId: wh,
+          qty: 20,
+          unitCost: 18,
+        })
+        .expect(201);
+      expect((await lotsOf(m.id)).at(-1)).toMatchObject({
+        origin: 'purchase',
+        qty_remaining: 20,
+        unit_cost: '18.0000',
+      });
+      const prod = await testDb
+        .selectFrom('app.products')
+        .select('purchase')
+        .where('id', '=', m.id)
+        .executeTakeFirstOrThrow();
+      expect(Number(prod.purchase)).toBe(10); // a manual achat does not touch products.purchase
+    });
+
+    it('manual unitCost on an out movement is rejected', async () => {
+      const m = await seedProduct(ctx, { purchase: 10, stock: [{ warehouseId: wh, qty: 5 }] });
+      await api(app)
+        .post('/api/v1/movements')
+        .set(bearer(ctx.token))
+        .send({
+          type: 'out',
+          reason: 'casse',
+          productId: m.id,
+          warehouseId: wh,
+          qty: 1,
+          unitCost: 3,
+        })
+        .expect(400);
+    });
+
+    it('signing a bon de réception costs the lot at the line price', async () => {
+      const m = await seedProduct(ctx, { purchase: 5 });
+      await bon('in_', [{ productId: m.id, qty: 10, price: 9 }]);
+      expect(await lotsOf(m.id)).toMatchObject([
+        { origin: 'purchase', qty_remaining: 10, unit_cost: '9.0000' },
+      ]);
+    });
+
+    it('signing a BL stores the line price on the movement', async () => {
+      const m = await seedProduct(ctx, { purchase: 10, stock: [{ warehouseId: wh, qty: 50 }] });
+      const b = await bon('out', [{ productId: m.id, qty: 5, price: 25 }]);
+      expect(await movementsOf(m.id, b.number)).toMatchObject([
+        { unit_price: '25.0000', unit_cost: '10.0000' },
+      ]);
+    });
+
+    it('two lines of the same product each get their own movement and price', async () => {
+      const m = await seedProduct(ctx, { purchase: 10, stock: [{ warehouseId: wh, qty: 50 }] });
+      const b = await bon('out', [
+        { productId: m.id, qty: 5, price: 25 },
+        { productId: m.id, qty: 3, price: 30 },
+      ]);
+      const mvs = await movementsOf(m.id, b.number);
+      expect(mvs.map((x) => x.unit_price).sort()).toEqual(['25.0000', '30.0000']);
+      const consumed = await Promise.all(mvs.map((x) => consumptionsOf(x.id)));
+      expect(consumed.flat().reduce((a, c) => a + c.qty, 0)).toBe(8);
+      expect(await invariantViolations([m.id])).toEqual([]);
+    });
+
+    describe('returns', () => {
+      const giveBack = (blId: string, lineId: string, qty: number) =>
+        api(app)
+          .post(`/api/v1/delivery-notes/${blId}/return`)
+          .set(bearer(ctx.token))
+          .send({ lines: [{ lineId, qty }] })
+          .expect(201);
+
+      it('a return re-enters stock at the cost the sale consumed', async () => {
+        const m = await seedProduct(ctx, { purchase: 10, stock: [{ warehouseId: wh, qty: 20 }] });
+        await stockIn(ctx, m.id, 20, 30); // avg cost drifts to 20, sale still consumes the @10 lot
+        const bl = await bon('out', [{ productId: m.id, qty: 10, price: 40 }]);
+        const rt = await giveBack(bl.id, bl.lines[0]!.id, 4);
+        const lots = await lotsOf(m.id);
+        expect(lots.at(-1)).toMatchObject({
+          origin: 'return',
+          qty_received: 4,
+          qty_remaining: 4,
+          unit_cost: '10.0000',
+        });
+        expect(await movementsOf(m.id, rt.body.number)).toMatchObject([
+          { unit_price: '40.0000', reason: 'retour' },
+        ]);
+        expect(await invariantViolations([m.id])).toEqual([]);
+      });
+
+      it('return of a pre-migration sale falls back to the average cost', async () => {
+        const m = await seedProduct(ctx, { purchase: 10, stock: [{ warehouseId: wh, qty: 20 }] });
+        const bl = await bon('out', [{ productId: m.id, qty: 10, price: 40 }]);
+        await testDb
+          .updateTable('app.movements')
+          .set({ unit_cost: null })
+          .where('ref', '=', bl.number)
+          .execute();
+        await giveBack(bl.id, bl.lines[0]!.id, 4);
+        expect((await lotsOf(m.id)).at(-1)).toMatchObject({
+          origin: 'return',
+          unit_cost: '10.0000', // level avgCost of the remaining @10 lots
+        });
+      });
+    });
+
+    it('POS stores the price excluding VAT', async () => {
+      const m = await seedProduct(ctx, { purchase: 10, stock: [{ warehouseId: wh, qty: 5 }] });
+      const mv = await sellViaPos(ctx, m.id, { qty: 1, priceHt: 20 }); // seeded vat 20 → priceTtc 24
+      expect(mv.unit_price).toBe('20.0000');
+    });
+
+    it('POS vat 0 keeps the price as is', async () => {
+      const m = await seedProduct(ctx, { purchase: 10, stock: [{ warehouseId: wh, qty: 5 }] });
+      await testDb.updateTable('app.products').set({ vat: 0 }).where('id', '=', m.id).execute();
+      const mv = await sellViaPos(ctx, m.id, { qty: 1, priceHt: 24 });
+      expect(mv.unit_price).toBe('24.0000');
     });
   });
 });

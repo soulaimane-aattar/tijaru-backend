@@ -15,6 +15,7 @@ import {
   type SaleProduct,
 } from '../domain/pos.repository';
 
+const round4 = (n: number): number => Math.round(n * 10000) / 10000;
 const round2 = (n: number): number => Math.round(n * 100) / 100;
 
 @Injectable()
@@ -116,6 +117,7 @@ export class KyselyPosRepository extends PosRepository {
             productId: l.productId,
             warehouseId: data.warehouseId,
             delta: -l.qty,
+            unitPrice: round4(l.priceTtc / (1 + l.vat / 100)),
           })),
         });
       }
