@@ -197,6 +197,9 @@ export class KyselyDeliveryNotesRepository extends DeliveryNotesRepository {
       .$if(!!p.partyId, (qb) =>
         qb.where((eb) => eb.or([eb('d.customer_id', '=', p.partyId!), eb('d.supplier_id', '=', p.partyId!)])),
       )
+      .$if(!!p.from, (qb) => qb.where(sql<boolean>`d.date >= ${p.from!}::date`))
+      .$if(!!p.to, (qb) => qb.where(sql<boolean>`d.date < (${p.to!}::date + 1)`))
+      .$if(!!p.unsigned, (qb) => qb.where('d.signed', '=', false).where('d.status', '!=', 'cancelled'))
       .$if(!!p.search, (qb) => {
         const like = `%${escapeLike(p.search!)}%`;
         return qb.where((eb) =>
@@ -221,6 +224,7 @@ export class KyselyDeliveryNotesRepository extends DeliveryNotesRepository {
           's.name as supplier_name',
         ])
         .orderBy('d.date', 'desc')
+        .orderBy('d.id', 'desc')
         .limit(p.pageSize)
         .offset((p.page - 1) * p.pageSize)
         .execute(),

@@ -78,6 +78,9 @@ export class DeliveryNotesService {
       ...(query.status ? { status: query.status } : {}),
       ...(query.partyId ? { partyId: query.partyId } : {}),
       ...(query.search ? { search: query.search } : {}),
+      ...(query.from ? { from: query.from } : {}),
+      ...(query.to ? { to: query.to } : {}),
+      ...(query.unsigned ? { unsigned: true } : {}),
       page: query.page,
       pageSize: query.pageSize,
     });

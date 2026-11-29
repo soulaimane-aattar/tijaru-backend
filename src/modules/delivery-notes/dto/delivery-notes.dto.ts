@@ -112,6 +112,11 @@ export const ListDeliveryNotesQuerySchema = z.object({
   status: DeliveryNoteStatusSchema.optional(),
   partyId: z.string().cuid().optional(),
   search: z.string().max(120).optional(),
+  /** Inclusive yyyy-mm-dd bounds on the bon date. */
+  from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  /** '1' = only bons still awaiting signature (not signed, not cancelled). */
+  unsigned: z.literal('1').optional(),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(25),
 });

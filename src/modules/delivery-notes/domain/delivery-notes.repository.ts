@@ -90,6 +90,9 @@ export interface ListParams {
   status?: DeliveryNoteStatus;
   partyId?: string;
   search?: string;
+  from?: string;
+  to?: string;
+  unsigned?: boolean;
   page: number;
   pageSize: number;
 }
