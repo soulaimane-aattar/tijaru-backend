@@ -263,6 +263,26 @@ describe('StockLedgerService.post', () => {
     });
   });
 
+  it('rejects a transfer with more than one line before touching anything', async () => {
+    const { svc, db } = setup();
+    const post = () =>
+      svc.post(
+        basePost({
+          type: 'transfer',
+          reason: 'transfert',
+          toWarehouseId: 'wh2',
+          lines: [
+            { productId: PID, warehouseId: WH, delta: -1 },
+            { productId: PID, warehouseId: 'wh3', delta: -1 },
+          ],
+        }),
+      );
+    await expect(post()).rejects.toMatchObject({
+      response: expect.objectContaining({ title: 'transfer_single_line_only' }),
+    });
+    expect(db.tx).not.toHaveBeenCalled();
+  });
+
   describe('consumes lots FIFO on every decrease', () => {
     const out = (delta: number, over: Partial<LedgerPost> = {}) =>
       basePost({

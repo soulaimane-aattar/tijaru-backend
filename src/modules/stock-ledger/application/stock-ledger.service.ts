@@ -21,6 +21,10 @@ export class StockLedgerService {
     if (input.type === 'transfer' && !input.toWarehouseId) {
       throw new ValidationError('transfer_missing_destination');
     }
+    // Callers send one line per transfer; several could lock levels out of order (deadlock).
+    if (input.type === 'transfer' && input.lines.length > 1) {
+      throw new ValidationError('transfer_single_line_only');
+    }
     if (input.type === 'transfer' && input.lines.some((l) => l.delta > 0)) {
       throw new ValidationError('transfer_qty_must_be_negative');
     }
