@@ -10,6 +10,8 @@ import { camelRow } from '../../row-case';
 import { allocateFifo, type FifoResult } from '../domain/fifo';
 import type { LedgerLine, LedgerMovement, LedgerPost } from '../domain/stock-ledger.types';
 
+import { refreshAvgCost } from './avg-cost';
+
 @Injectable()
 export class StockLedgerService {
   constructor(private readonly db: Db) {}
@@ -133,21 +135,8 @@ export class StockLedgerService {
     }
   }
 
-  /** Derived value kept for existing readers: weighted average cost of what is left in the level's lots. */
-  private async refreshAvgCost(q: Kysely<DB>, businessId: string, line: LedgerLine): Promise<void> {
-    await q
-      .updateTable('app.stock_levels')
-      .set({
-        avgCost: sql<number>`coalesce((
-          SELECT sum(l.qty_remaining::numeric * l.unit_cost) / nullif(sum(l.qty_remaining::numeric), 0)
-          FROM app.stock_lots l
-          WHERE l.business_id = ${businessId} AND l.product_id = ${line.productId}
-            AND l.warehouse_id = ${line.warehouseId} AND l.qty_remaining > 0), 0)`,
-      })
-      .where('productId', '=', line.productId)
-      .where('warehouseId', '=', line.warehouseId)
-      .where('businessId', '=', businessId)
-      .execute();
+  private refreshAvgCost(q: Kysely<DB>, businessId: string, line: LedgerLine): Promise<void> {
+    return refreshAvgCost(q, businessId, line.productId, line.warehouseId);
   }
 
   private async openLot(

@@ -43,6 +43,7 @@ import { ProductsModule } from './modules/products/products.module';
 import { PurchaseOrdersModule } from './modules/purchase-orders/po.module';
 import { ReportsModule } from './modules/reports/reports.module';
 import { StockLedgerModule } from './modules/stock-ledger/stock-ledger.module';
+import { StockLotsModule } from './modules/stock-lots/stock-lots.module';
 import { SuppliersModule } from './modules/suppliers/suppliers.module';
 import { UsersModule } from './modules/users/users.module';
 import { WarehousesModule } from './modules/warehouses/warehouses.module';
@@ -72,6 +73,7 @@ import { WarehousesModule } from './modules/warehouses/warehouses.module';
     ReportsModule,
     ActivityModule,
     NotificationsModule,
+    StockLotsModule,
     ExpensesModule,
     ExpenseCategoriesModule,
     HealthModule,

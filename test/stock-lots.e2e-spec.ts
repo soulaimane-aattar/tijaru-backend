@@ -14,6 +14,7 @@ import {
   stockIn,
   type LotsCtx,
 } from './helpers/stock-lots';
+import { createTenant } from './helpers/tenant';
 import { api, bearer, bootTestApp, login, seedFresh } from './helpers/test-app';
 
 /** Ledger opens a lot on every increase (Task 3) and consumes lots FIFO on every decrease (Task 4). */
@@ -464,6 +465,101 @@ describe('Stock lots (e2e)', () => {
       await testDb.updateTable('app.products').set({ vat: 0 }).where('id', '=', m.id).execute();
       const mv = await sellViaPos(ctx, m.id, { qty: 1, priceHt: 24 });
       expect(mv.unit_price).toBe('24.0000');
+    });
+  });
+
+  describe('lots API', () => {
+    let lp: { id: string };
+    let otherToken: string;
+    let cashierToken: string;
+    let lotB: string;
+    const get = (path: string, token = ctx.token) => api(app).get(`/api/v1${path}`).set(bearer(token));
+    const patch = (path: string, token = ctx.token) =>
+      api(app).patch(`/api/v1${path}`).set(bearer(token));
+
+    beforeAll(async () => {
+      lp = await seedProduct(ctx, { purchase: 10, stock: [{ warehouseId: ctx.warehouseId, qty: 60 }] });
+      await stockIn(ctx, lp.id, 100, 14);
+      await sellViaPos(ctx, lp.id, { qty: 50, priceHt: 20 });
+      await sellViaPos(ctx, lp.id, { qty: 30, priceHt: 20 });
+      lotB = (await lotsOf(lp.id))[1]!.id;
+      cashierToken = (await login(app, 'cashier')).accessToken;
+      await createTenant({
+        name: 'Lots Rival',
+        ice: '888888888888888',
+        moduleId: 'products',
+        email: 'lots-rival@example.ma',
+      });
+      otherToken = (await login(app, 'lots-rival@example.ma')).accessToken;
+    });
+
+    it('lists lots with bought, left, cost and gain', async () => {
+      const body = (await get(`/products/${lp.id}/lots`).expect(200)).body;
+      expect(body).toMatchObject({ productId: lp.id, onHand: 80, stockValue: 1120 }); // 80 x 14
+      expect(body.lots[0]).toMatchObject({
+        qtyReceived: 60, qtyRemaining: 0, unitCost: 10, soldQty: 60, revenue: 1200, cogs: 600, gain: 600, lostQty: 0,
+      });
+      expect(body.lots[1]).toMatchObject({
+        id: lotB, qtyReceived: 100, qtyRemaining: 80, unitCost: 14, soldQty: 20, revenue: 400, cogs: 280, gain: 120,
+        warehouseId: ctx.warehouseId, origin: 'purchase',
+      });
+    });
+
+    it('is not shadowed by the products controller routes', async () => {
+      expect((await get(`/products/${lp.id}`).expect(200)).body).toMatchObject({ id: lp.id });
+      expect((await get(`/products/${lp.id}/lots`).expect(200)).body.lots).toBeInstanceOf(Array);
+    });
+
+    it('returns emptied lots by default and hides them with includeEmpty=false; totals stay whole', async () => {
+      expect((await get(`/products/${lp.id}/lots`)).body.lots).toHaveLength(2);
+      const hidden = (await get(`/products/${lp.id}/lots?includeEmpty=false`)).body;
+      expect(hidden.lots).toHaveLength(1);
+      expect(hidden).toMatchObject({ onHand: 80, stockValue: 1120 });
+      await get(`/products/${lp.id}/lots?includeEmpty=maybe`).expect(400);
+    });
+
+    it('filters by warehouse', async () => {
+      const other = await testDb.selectFrom('app.warehouses').select('id').where('id', '<>', ctx.warehouseId).executeTakeFirstOrThrow();
+      const body = (await get(`/products/${lp.id}/lots?warehouseId=${other.id}`).expect(200)).body;
+      expect(body).toMatchObject({ onHand: 0, stockValue: 0, lots: [] });
+    });
+
+    it('counts breakage-style outflows as lostQty, not sales', async () => {
+      const m = await seedProduct(ctx, { purchase: 10, stock: [{ warehouseId: ctx.warehouseId, qty: 10 }] });
+      await applyInventoryCount(ctx, m.id, 7); // ajustement -3, no unit_price
+      const lot = (await get(`/products/${m.id}/lots`).expect(200)).body.lots[0];
+      expect(lot).toMatchObject({ qtyRemaining: 7, soldQty: 0, revenue: 0, cogs: 0, gain: 0, lostQty: 3 });
+    });
+
+    it('requires products.edit to change a cost and isolates tenants', async () => {
+      await patch(`/stock-lots/${lotB}`, cashierToken).send({ unitCost: 1 }).expect(403);
+      await get(`/products/${lp.id}/lots`, cashierToken).expect(200); // products.view
+      await get(`/products/${lp.id}/lots`, otherToken).expect(404);
+      await patch(`/stock-lots/${lotB}`, otherToken).send({ unitCost: 1 }).expect(404);
+      expect((await lotsOf(lp.id))[1]!.unit_cost).toBe('14.0000');
+    });
+
+    it('validates the body and 404s on an unknown lot', async () => {
+      await patch(`/stock-lots/${lotB}`).send({ unitCost: -1 }).expect(400);
+      await patch(`/stock-lots/${lotB}`).send({ unitCost: 10_000_000 }).expect(400);
+      await patch('/stock-lots/nope').send({ unitCost: 1 }).expect(404);
+    });
+
+    it('editing a lot cost changes future sales only, avgCost and activity follow', async () => {
+      const res = await patch(`/stock-lots/${lotB}`).send({ unitCost: 15 }).expect(200);
+      expect(res.body).toMatchObject({ id: lotB, unitCost: 15, cogs: 280 });
+      const lots = (await get(`/products/${lp.id}/lots?includeEmpty=true`)).body.lots;
+      expect(lots[1]).toMatchObject({ unitCost: 15, cogs: 280 }); // history unchanged
+      expect(await avgCostOf(lp.id, ctx.warehouseId)).toBe(15);
+      const act = await testDb
+        .selectFrom('app.activities')
+        .select('desc')
+        .where('action', '=', 'lot.cost')
+        .executeTakeFirstOrThrow();
+      expect(act.desc).toMatch(/14.*15/);
+      const mv = await sellViaPos(ctx, lp.id, { qty: 10, priceHt: 20 });
+      expect(mv.unit_cost).toBe('15.0000');
+      expect(await invariantViolations([lp.id])).toEqual([]);
     });
   });
 });
