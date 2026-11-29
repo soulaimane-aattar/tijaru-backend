@@ -19,22 +19,37 @@ export class StockLedgerService {
     if (input.type === 'transfer' && !input.toWarehouseId) {
       throw new ValidationError('transfer_missing_destination');
     }
+    if (input.type === 'transfer' && input.lines.some((l) => l.delta > 0)) {
+      throw new ValidationError('transfer_qty_must_be_negative');
+    }
     return this.db.tx(async (q) => {
-      const movements: LedgerMovement[] = [];
+      const movements: LedgerMovement[] = new Array(input.lines.length);
       const at = input.date ?? new Date();
       const bid = input.businessId;
-      for (const line of input.lines) {
+      // Deterministic apply order: tickets with lines [A,B] and [B,A] take row locks in the same order.
+      const order = input.lines
+        .map((line, i) => ({ line, i }))
+        .sort(
+          (x, y) =>
+            cmp(x.line.productId, y.line.productId) ||
+            cmp(x.line.warehouseId, y.line.warehouseId) ||
+            x.i - y.i,
+        );
+      for (const { line, i } of order) {
+        const toWh = input.type === 'transfer' ? (input.toWarehouseId as string) : null;
+        if (toWh && line.delta !== 0) {
+          // Both level rows in ascending warehouse order, whatever the direction (no opposite-transfer deadlock).
+          await q
+            .selectFrom('app.stock_levels')
+            .select('warehouseId')
+            .where('productId', '=', line.productId)
+            .where('businessId', '=', bid)
+            .where('warehouseId', 'in', [line.warehouseId, toWh])
+            .orderBy('warehouseId')
+            .forUpdate()
+            .execute();
+        }
         const src = await this.applyDelta(q, bid, line);
-        // ponytail: transfer destination gets one lot at the resolved cost; Task 5 replaces it with per-slice lots.
-        const destLine: LedgerLine | null =
-          input.type === 'transfer'
-            ? {
-                ...line,
-                warehouseId: input.toWarehouseId as string,
-                delta: -line.delta, // sign flip so positive = increment dest
-              }
-            : null;
-        const dest = destLine ? await this.applyDelta(q, bid, destLine) : {};
         const row = await q
           .insertInto('app.movements')
           .values({
@@ -48,19 +63,43 @@ export class StockLedgerService {
             productId: line.productId,
             warehouseId: line.warehouseId,
             qty: Math.abs(line.delta),
-            toWarehouseId: input.type === 'transfer' ? (input.toWarehouseId ?? null) : null,
+            toWarehouseId: toWh,
             batch: line.batch ?? null,
             expiry: line.expiry ?? null,
             unit_cost: src.cost ?? src.fifo?.unitCost ?? null,
-            unit_price: input.type === 'transfer' ? null : (line.unitPrice ?? null),
+            unit_price: toWh ? null : (line.unitPrice ?? null),
           })
           .returningAll()
           .executeTakeFirstOrThrow();
         await this.record(q, input, line, src, row.id, at);
-        if (destLine) await this.record(q, input, destLine, dest, row.id, at);
         await this.refreshAvgCost(q, bid, line);
-        if (destLine) await this.refreshAvgCost(q, bid, destLine);
-        movements.push(camelRow(row));
+        if (toWh && src.fifo) {
+          // Destination takes the consumed slices as lots: same cost, age, batch and expiry as the source lots.
+          const dest = { ...line, warehouseId: toWh };
+          await this.increaseLevel(q, bid, dest, -line.delta);
+          for (const s of src.fifo.slices) {
+            const from = src.lots?.get(s.lotId);
+            await q
+              .insertInto('app.stock_lots')
+              .values({
+                id: newId(),
+                business_id: bid,
+                product_id: line.productId,
+                warehouse_id: toWh,
+                origin: 'transfer',
+                qty_received: s.qty,
+                qty_remaining: s.qty,
+                unit_cost: s.unitCost,
+                received_at: from?.received_at ?? at,
+                batch: from?.batch ?? null,
+                expiry: from?.expiry ?? null,
+                source_movement_id: row.id,
+              })
+              .execute();
+          }
+          await this.refreshAvgCost(q, bid, dest);
+        }
+        movements[i] = camelRow(row);
       }
       return movements;
     });
@@ -122,13 +161,7 @@ export class StockLedgerService {
     const qty = round3(line.delta);
     if (qty <= 0) return; // level is unchanged by sub-0.001 deltas, so no lot either
     const origin =
-      input.type === 'transfer'
-        ? 'transfer'
-        : input.reason === 'achat'
-          ? 'purchase'
-          : input.reason === 'retour'
-            ? 'return'
-            : 'adjustment';
+      input.reason === 'achat' ? 'purchase' : input.reason === 'retour' ? 'return' : 'adjustment';
     await q
       .insertInto('app.stock_lots')
       .values({
@@ -148,6 +181,40 @@ export class StockLedgerService {
       .execute();
   }
 
+  /** Adds `by` to the level (creating it) and returns the row as it was before. FOR UPDATE: the level row is the lock every post takes first. */
+  private async increaseLevel(
+    q: Kysely<DB>,
+    businessId: string,
+    line: LedgerLine,
+    by: number,
+  ): Promise<{ qty: number; avgCost: number } | undefined> {
+    const existing = await q
+      .selectFrom('app.stock_levels')
+      .select(['qty', sql<number>`"avgCost"::float8`.as('avgCost')])
+      .where('productId', '=', line.productId)
+      .where('warehouseId', '=', line.warehouseId)
+      .where('businessId', '=', businessId)
+      .forUpdate()
+      .executeTakeFirst();
+    await q
+      .insertInto('app.stock_levels')
+      .values({
+        productId: line.productId,
+        warehouseId: line.warehouseId,
+        businessId,
+        qty: round3(by),
+        updatedAt: new Date(),
+      })
+      .onConflict((oc) =>
+        oc.columns(['productId', 'warehouseId']).doUpdateSet(() => ({
+          qty: roundedSum(sql.ref('app.stock_levels.qty'), by),
+          updatedAt: new Date(),
+        })),
+      )
+      .execute();
+    return existing;
+  }
+
   /**
    * Applies the stock-level change. Increase → returns the cost the new lot must carry.
    * Decrease → consumes lots FIFO and returns the slices. Lock order is fixed (level row, then
@@ -156,31 +223,7 @@ export class StockLedgerService {
   private async applyDelta(q: Kysely<DB>, businessId: string, line: LedgerLine): Promise<Applied> {
     if (line.delta === 0) return {};
     if (line.delta > 0) {
-      // FOR UPDATE: the level row is the lock every post on this product+warehouse takes first.
-      const existing = await q
-        .selectFrom('app.stock_levels')
-        .select(['qty', sql<number>`"avgCost"::float8`.as('avgCost')])
-        .where('productId', '=', line.productId)
-        .where('warehouseId', '=', line.warehouseId)
-        .where('businessId', '=', businessId)
-        .forUpdate()
-        .executeTakeFirst();
-      await q
-        .insertInto('app.stock_levels')
-        .values({
-          productId: line.productId,
-          warehouseId: line.warehouseId,
-          businessId,
-          qty: round3(line.delta),
-          updatedAt: new Date(),
-        })
-        .onConflict((oc) =>
-          oc.columns(['productId', 'warehouseId']).doUpdateSet(() => ({
-            qty: roundedSum(sql.ref('app.stock_levels.qty'), line.delta),
-            updatedAt: new Date(),
-          })),
-        )
-        .execute();
+      const existing = await this.increaseLevel(q, businessId, line, line.delta);
       // Lot cost: explicit line cost, else the level's current average, else the catalogue purchase price.
       if (line.unitCost != null) return { cost: line.unitCost };
       if (Number(existing?.avgCost ?? 0) > 0) return { cost: Number(existing?.avgCost) };
@@ -204,7 +247,14 @@ export class StockLedgerService {
     if (r.numUpdatedRows === 0n) throw new ConflictError('insufficient_stock');
     const lots = await q
       .selectFrom('app.stock_lots')
-      .select(['id', 'qty_remaining', sql<number>`unit_cost::float8`.as('unit_cost')])
+      .select([
+        'id',
+        'qty_remaining',
+        'received_at',
+        'batch',
+        'expiry',
+        sql<number>`unit_cost::float8`.as('unit_cost'),
+      ])
       .where('business_id', '=', businessId)
       .where('product_id', '=', line.productId)
       .where('warehouse_id', '=', line.warehouseId)
@@ -224,12 +274,19 @@ export class StockLedgerService {
         .updateTable('app.stock_lots')
         .set({ qty_remaining: roundedSum(sql.ref('qty_remaining'), -s.qty) })
         .where('id', '=', s.lotId)
+        .where('business_id', '=', businessId)
         .where('qty_remaining', '>=', s.qty)
         .executeTakeFirst();
       if (u.numUpdatedRows === 0n) throw new ConflictError('lot_mismatch');
     }
-    return { fifo };
+    return { fifo, lots: new Map(lots.map((l) => [l.id, l])) };
   }
 }
 
-type Applied = { cost?: number; fifo?: FifoResult };
+type Applied = {
+  cost?: number;
+  fifo?: FifoResult;
+  lots?: Map<string, { received_at: Date; batch: string | null; expiry: string | Date | null }>;
+};
+
+const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);

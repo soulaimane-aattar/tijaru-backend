@@ -22,7 +22,13 @@ const setup = (
     updated?: bigint;
     lotUpdated?: bigint;
     purchase?: number;
-    lots?: { id: string; qty_remaining: number; unit_cost: number }[];
+    lots?: {
+      id: string;
+      qty_remaining: number;
+      unit_cost: number;
+      received_at?: Date;
+      batch?: string;
+    }[];
   } = {},
 ) => {
   const calls: Call[] = [];
@@ -61,6 +67,7 @@ const setup = (
                 : [];
           return (...a: unknown[]) => {
             if (name === 'values') call.args.values = a[0];
+            if (name === 'orderBy') ((call.args.orderBy ??= []) as unknown[]).push(a[0]);
             if (name === 'where') ((call.args.where ??= []) as unknown[]).push(a);
             if (name === 'set')
               call.args.set =
@@ -217,10 +224,10 @@ describe('StockLedgerService.post', () => {
         lines: [{ productId: PID, warehouseId: WH, delta: -3 }],
       }),
     );
-    expect(avgCostRefreshes(t.calls).map((c) => (c.args.where as unknown[][])[1])).toEqual([
-      ['warehouseId', '=', WH],
-      ['warehouseId', '=', WH2],
-    ]);
+    const refreshed = avgCostRefreshes(t.calls).map((c) => c.args.where);
+    expect(refreshed).toHaveLength(2);
+    expect(refreshed[0]).toEqual(expect.arrayContaining([['warehouseId', '=', WH]]));
+    expect(refreshed[1]).toEqual(expect.arrayContaining([['warehouseId', '=', WH2]]));
   });
 
   it('decrements the level conditionally on negative delta (the stock guard)', async () => {
@@ -277,10 +284,12 @@ describe('StockLedgerService.post', () => {
       expect(lotUpdates.map((c) => c.args.where)).toEqual([
         [
           ['id', '=', 'a'],
+          ['business_id', '=', BID],
           ['qty_remaining', '>=', 10],
         ],
         [
           ['id', '=', 'b'],
+          ['business_id', '=', BID],
           ['qty_remaining', '>=', 20],
         ],
       ]);
@@ -364,7 +373,7 @@ describe('StockLedgerService.post', () => {
       expect(lotOf(b.calls)).toMatchObject([{ origin: 'adjustment', unit_cost: 9 }]);
     });
 
-    it('opens no lot on a decrement; transfer opens one at the destination', async () => {
+    it('opens no lot on a decrement; transfer opens per-slice lots at the destination', async () => {
       const out = setup();
       await out.svc.post(
         basePost({
@@ -375,22 +384,70 @@ describe('StockLedgerService.post', () => {
       );
       expect(lotOf(out.calls)).toHaveLength(0);
 
-      // Task 5: dest lot will take the consumed source lots' cost.
-      // Today the destination lot is costed from the destination level's own avgCost...
-      const t = setup({ existing: { qty: 1, avgCost: 6 }, purchase: 9 });
-      const transfer = basePost({
-        type: 'transfer',
-        reason: 'transfert',
-        toWarehouseId: WH2,
-        lines: [{ productId: PID, warehouseId: WH, delta: -3 }],
+      // The destination lots are the consumed source slices: same cost, age, batch and expiry.
+      const born = new Date('2026-01-02T00:00:00Z');
+      const t = setup({
+        lots: [
+          { id: 'a', qty_remaining: 2, unit_cost: 10, received_at: born, batch: 'B1' },
+          { id: 'b', qty_remaining: 9, unit_cost: 14 },
+        ],
       });
-      await t.svc.post(transfer);
-      expect(lotOf(t.calls)).toMatchObject([{ warehouse_id: WH2, qty_received: 3, unit_cost: 6 }]);
+      await t.svc.post(
+        basePost({
+          type: 'transfer',
+          reason: 'transfert',
+          toWarehouseId: WH2,
+          lines: [{ productId: PID, warehouseId: WH, delta: -3 }],
+        }),
+      );
+      expect(lotOf(t.calls)).toMatchObject([
+        {
+          warehouse_id: WH2,
+          origin: 'transfer',
+          qty_received: 2,
+          unit_cost: 10,
+          received_at: born,
+          batch: 'B1',
+        },
+        { warehouse_id: WH2, origin: 'transfer', qty_received: 1, unit_cost: 14 },
+      ]);
+    });
 
-      // ...or, with no destination level yet, from products.purchase (not the source's cost).
-      const u = setup({ purchase: 9 });
-      await u.svc.post(transfer);
-      expect(lotOf(u.calls)).toMatchObject([{ warehouse_id: WH2, unit_cost: 9 }]);
+    it('locks both transfer levels in ascending warehouse order, whatever the direction', async () => {
+      for (const [from, to] of [
+        [WH, WH2],
+        [WH2, WH],
+      ] as const) {
+        const { svc, calls } = setup();
+        await svc.post(
+          basePost({
+            type: 'transfer',
+            reason: 'transfert',
+            toWarehouseId: to,
+            lines: [{ productId: PID, warehouseId: from, delta: -1 }],
+          }),
+        );
+        const [lock] = find(calls, 'select', 'app.stock_levels');
+        expect(lock!.args.where).toContainEqual(['warehouseId', 'in', [from, to]]);
+        expect(lock!.args.orderBy).toEqual(['warehouseId']);
+      }
+    });
+
+    it('applies lines in (product, warehouse) order but returns movements in input order', async () => {
+      const { svc, calls } = setup();
+      const res = await svc.post(
+        basePost({
+          lines: [
+            { productId: PID, warehouseId: WH2, delta: 1, unitCost: 1 },
+            { productId: PID, warehouseId: WH, delta: 2, unitCost: 1 },
+          ],
+        }),
+      );
+      const applied = find(calls, 'insert', 'app.movements').map(
+        (c) => (c.args.values as { warehouseId: string }).warehouseId,
+      );
+      expect(applied).toEqual([WH, WH2]);
+      expect(res.map((m) => m.warehouseId)).toEqual([WH2, WH]);
     });
 
     it('rounds lot qty like the stock level and skips lots that round to zero', async () => {

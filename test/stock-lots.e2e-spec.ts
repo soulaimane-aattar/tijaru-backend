@@ -14,7 +14,7 @@ import {
   stockIn,
   type LotsCtx,
 } from './helpers/stock-lots';
-import { bootTestApp, login, seedFresh } from './helpers/test-app';
+import { api, bearer, bootTestApp, login, seedFresh } from './helpers/test-app';
 
 /** Ledger opens a lot on every increase (Task 3) and consumes lots FIFO on every decrease (Task 4). */
 describe('Stock lots (e2e)', () => {
@@ -190,6 +190,98 @@ describe('Stock lots (e2e)', () => {
 
     it('avgCost follows the remaining lots', async () => {
       expect(await avgCostOf(p.id, ctx.warehouseId)).toBeCloseTo((80 * 14 + 5 * 12.5) / 85, 4);
+    });
+  });
+
+  describe('transfers carry lots', () => {
+    let wh2: string;
+    const move = (productId: string, from: string, to: string, qty: number) =>
+      api(app).post('/api/v1/movements').set(bearer(ctx.token)).send({
+        type: 'transfer',
+        reason: 'transfert',
+        productId,
+        warehouseId: from,
+        toWarehouseId: to,
+        qty,
+      });
+    let t: { id: string };
+
+    beforeAll(async () => {
+      wh2 = (
+        await testDb
+          .selectFrom('app.warehouses')
+          .select('id')
+          .where('id', '<>', ctx.warehouseId)
+          .executeTakeFirstOrThrow()
+      ).id;
+    });
+
+    it('a transfer moves the oldest lots with their cost and date', async () => {
+      t = await seedProduct(ctx, {
+        purchase: 10,
+        stock: [{ warehouseId: ctx.warehouseId, qty: 60 }],
+      });
+      await stockIn(ctx, t.id, 100, 14);
+      const res = await move(t.id, ctx.warehouseId, wh2, 80).expect(201);
+      const src = await lotsOf(t.id, ctx.warehouseId);
+      const dst = await lotsOf(t.id, wh2);
+      expect(src.map((l) => l.qty_remaining)).toEqual([0, 80]);
+      expect(dst).toMatchObject([
+        { origin: 'transfer', qty_remaining: 60, unit_cost: '10.0000' },
+        { origin: 'transfer', qty_remaining: 20, unit_cost: '14.0000' },
+      ]);
+      expect(dst[0]!.received_at).toEqual(src[0]!.received_at);
+      expect(dst[1]!.received_at).toEqual(src[1]!.received_at);
+      expect(dst[0]!.source_movement_id).toBe(res.body.id);
+      expect(res.body).toMatchObject({ unitCost: '11.0000', unitPrice: null }); // (60×10+20×14)/80
+      expect(await invariantViolations([t.id])).toEqual([]);
+      expect(await avgCostOf(t.id, wh2)).toBeCloseTo((60 * 10 + 20 * 14) / 80, 4);
+    });
+
+    it('a sale at the destination still consumes the older cost first', async () => {
+      const mv = await sellViaPos({ ...ctx, warehouseId: wh2 }, t.id, { qty: 70, priceHt: 20 });
+      expect(await consumptionsOf(mv.id)).toMatchObject([
+        { qty: 60, unit_cost: '10.0000' },
+        { qty: 10, unit_cost: '14.0000' },
+      ]);
+      expect(await invariantViolations([t.id])).toEqual([]);
+    });
+
+    it('opposite transfers and reversed-order tickets never deadlock', async () => {
+      const a = await seedProduct(ctx, {
+        purchase: 3,
+        stock: [{ warehouseId: ctx.warehouseId, qty: 500 }],
+      });
+      const b = await seedProduct(ctx, {
+        purchase: 4,
+        stock: [{ warehouseId: ctx.warehouseId, qty: 500 }],
+      });
+      await move(a.id, ctx.warehouseId, wh2, 200).expect(201);
+      await move(b.id, ctx.warehouseId, wh2, 200).expect(201);
+      const ticket = (ids: string[]) =>
+        api(app)
+          .post('/api/v1/pos/tickets')
+          .set(bearer(ctx.token))
+          .send({
+            warehouseId: ctx.warehouseId,
+            lines: ids.map((productId) => ({ productId, qty: 1 })),
+            payment: { method: 'card' },
+          });
+      const statuses: number[] = [];
+      for (let i = 0; i < 10; i++) {
+        const rs = await Promise.all([
+          move(a.id, ctx.warehouseId, wh2, 1),
+          move(a.id, wh2, ctx.warehouseId, 1),
+          move(b.id, ctx.warehouseId, wh2, 1),
+          move(b.id, wh2, ctx.warehouseId, 1),
+          ticket([a.id, b.id]),
+          ticket([b.id, a.id]),
+        ]);
+        statuses.push(...rs.map((r) => r.status));
+      }
+      expect(statuses.filter((s) => s !== 201 && s !== 409 && s !== 422)).toEqual([]);
+      expect(statuses.filter((s) => s === 201).length).toBeGreaterThan(0);
+      expect(await invariantViolations([a.id, b.id])).toEqual([]);
     });
   });
 });
