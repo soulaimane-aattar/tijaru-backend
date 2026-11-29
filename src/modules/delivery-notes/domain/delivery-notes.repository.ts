@@ -138,6 +138,12 @@ export abstract class DeliveryNotesRepository {
   /** Payment history across all of one customer's bons, newest first. */
   abstract listCustomerPayments(businessId: string, customerId: string): Promise<PaymentRow[]>;
 
+  /** Customer's open BLs (remaining > 0 after payments + returns), oldest first, row-locked. */
+  abstract listOpenBonsForCustomer(
+    businessId: string,
+    customerId: string,
+  ): Promise<{ id: string; remaining: number }[]>;
+
   /** Quantity already returned per productId across all returns linked to `bonId`. */
   abstract findReturnedQtyByProduct(businessId: string, bonId: string): Promise<Map<string, number>>;
 

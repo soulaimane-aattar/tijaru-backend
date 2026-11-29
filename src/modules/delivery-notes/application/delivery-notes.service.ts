@@ -422,6 +422,42 @@ export class DeliveryNotesService {
     });
   }
 
+  /**
+   * Pay down a customer's debt with one amount. Allocated oldest-bon-first so
+   * each BL's `paid` stays consistent; rejects amounts above the total owed.
+   */
+  async payCustomerDebt(
+    businessId: string,
+    customerId: string,
+    input: AddPaymentInput,
+    actor: AuthUser,
+  ): Promise<PaymentRow[]> {
+    const open = await this.repo.listOpenBonsForCustomer(businessId, customerId);
+    const owed = Math.round(open.reduce((s, b) => s + b.remaining, 0) * 100) / 100;
+    if (owed <= 0) throw new DomainError('no_debt', 'Customer has no outstanding debt', 422);
+    if (input.amount > owed + 0.001) {
+      throw new DomainError('overpay', `Payment exceeds the customer debt (${owed.toFixed(2)})`, 422);
+    }
+    let left = input.amount;
+    const rows: PaymentRow[] = [];
+    for (const bon of open) {
+      if (left <= 0.004) break;
+      const part = Math.round(Math.min(left, bon.remaining) * 100) / 100;
+      rows.push(
+        await this.repo.addPayment({
+          businessId,
+          deliveryNoteId: bon.id,
+          amount: part,
+          method: input.method,
+          note: input.note ?? null,
+          createdById: actor.id,
+        }),
+      );
+      left = Math.round((left - part) * 100) / 100;
+    }
+    return rows;
+  }
+
   listPayments(businessId: string, id: string): Promise<PaymentRow[]> {
     return this.repo.findPayments(businessId, id);
   }

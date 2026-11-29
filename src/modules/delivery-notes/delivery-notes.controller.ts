@@ -148,6 +148,17 @@ export class DeliveryNotesController {
     return this.svc.addPayment(this.bid(), id, body, user);
   }
 
+  /** Pay a customer's debt with one amount, allocated oldest bon first. */
+  @Post('customers/:customerId/payments')
+  @RequireCap('po.manage')
+  payCustomerDebt(
+    @Param('customerId') customerId: string,
+    @Body(new ZodValidationPipe(AddPaymentSchema)) body: AddPaymentInput,
+    @CurrentUser() user: AuthUser,
+  ): Promise<unknown> {
+    return this.svc.payCustomerDebt(this.bid(), customerId, body, user);
+  }
+
   @Get(':id/payments')
   @RequireCap('po.manage')
   payments(@Param('id') id: string): Promise<unknown> {

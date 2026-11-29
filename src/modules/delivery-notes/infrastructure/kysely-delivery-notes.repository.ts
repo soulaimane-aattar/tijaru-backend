@@ -421,6 +421,33 @@ export class KyselyDeliveryNotesRepository extends DeliveryNotesRepository {
     return rows.map((r) => this.toPaymentRow(r));
   }
 
+  async listOpenBonsForCustomer(
+    businessId: string,
+    customerId: string,
+  ): Promise<{ id: string; remaining: number }[]> {
+    const { rows } = await sql<{ id: string; remaining: string }>`
+      SELECT dn.id,
+        L.total - dn.paid - COALESCE(RT.total, 0) AS remaining
+      FROM app.delivery_notes dn
+      JOIN LATERAL (
+        SELECT COALESCE(SUM(l.sent * l.unit_price), 0) AS total
+        FROM app.delivery_note_lines l WHERE l.delivery_note_id = dn.id
+      ) L ON TRUE
+      LEFT JOIN LATERAL (
+        SELECT SUM(rl.sent * rl.unit_price) AS total
+        FROM app.delivery_notes r
+        JOIN app.delivery_note_lines rl ON rl.delivery_note_id = r.id
+        WHERE r.return_of_id = dn.id AND r.type = 'retour'
+      ) RT ON TRUE
+      WHERE dn.business_id = ${businessId} AND dn.customer_id = ${customerId}
+        AND dn.type = 'out'
+        AND L.total - dn.paid - COALESCE(RT.total, 0) > 0
+      ORDER BY dn.date, dn.id
+      FOR UPDATE OF dn
+    `.execute(this.db.q);
+    return rows.map((r) => ({ id: r.id, remaining: Number(r.remaining) }));
+  }
+
   async findReturnedQtyByProduct(businessId: string, bonId: string): Promise<Map<string, number>> {
     const rows = await this.db.q
       .selectFrom('app.delivery_note_lines as l')
