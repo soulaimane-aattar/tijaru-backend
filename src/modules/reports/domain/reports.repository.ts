@@ -19,15 +19,43 @@ export interface StockValueRow {
   warehouseId: string;
   warehouseName: string;
   warehouseCity: string;
+  /** Σ qty_remaining of the warehouse's lots. */
   qty: number;
-  /** Unit purchase price (HT), already converted from Decimal. */
-  purchase: number;
+  /** Σ qty_remaining × unit_cost of the warehouse's lots (HT). */
+  value: number;
+}
+
+/** Per-product raw sums over a period (movements). Costs are Σ qty × movement.unit_cost. */
+export interface MarginAggregateRow {
+  productId: string;
+  productName: string;
+  sku: string;
+  unit: string;
+  soldQty: number;
+  soldRevenue: number;
+  soldCost: number;
+  returnQty: number;
+  returnRevenue: number;
+  returnCost: number;
+  lossQty: number;
+  lossCost: number;
 }
 
 export interface OutboundMovementRow {
   productId: string;
   qty: number;
   product: { id: string; name: string; sku: string; tone: string };
+}
+
+export interface SaleLineRow {
+  productId: string;
+  productName: string;
+  sku: string;
+  unit: string;
+  /** null = walk-in / counter sale. */
+  customerId: string | null;
+  customerName: string | null;
+  qty: number;
 }
 
 export abstract class ReportsRepository {
@@ -37,9 +65,18 @@ export abstract class ReportsRepository {
   /** Products tracking expiry with `now <= expiry <= horizon`, soonest first. */
   abstract findExpiring(horizon: Date): Promise<unknown[]>;
 
-  /** One row per stock level of a non-deleted product. */
+  /** Stock value per warehouse, from lots, of non-deleted products. */
   abstract findStockValueRows(): Promise<StockValueRow[]>;
 
   /** Outbound movements since the given date, with product summary. */
   abstract findOutboundSince(since: Date): Promise<OutboundMovementRow[]>;
+
+  /**
+   * Net sold qty since the date, pre-aggregated per product+customer: `out` bons (qty sent)
+   * minus `retour` bons + non-parked POS tickets. May return several rows per pair (one per source).
+   */
+  abstract findSaleLinesSince(since: Date): Promise<SaleLineRow[]>;
+
+  /** Sales, customer returns and losses per product since the date (aggregated in SQL). */
+  abstract findMarginAggregates(since: Date): Promise<MarginAggregateRow[]>;
 }

@@ -1,11 +1,14 @@
 import { Injectable } from '@nestjs/common';
+import { sql } from 'kysely';
 
 import { Db } from '../../../database';
 import { camelRow } from '../../row-case';
 import {
   ReportsRepository,
+  type MarginAggregateRow,
   type OutboundMovementRow,
   type ProductStockRow,
+  type SaleLineRow,
   type StockValueRow,
 } from '../domain/reports.repository';
 
@@ -59,14 +62,65 @@ export class KyselyReportsRepository extends ReportsRepository {
 
   async findStockValueRows(): Promise<StockValueRow[]> {
     const rows = await this.db.q
-      .selectFrom('app.stock_levels as s')
-      .innerJoin('app.products as p', 'p.id', 's.productId')
-      .innerJoin('app.warehouses as w', 'w.id', 's.warehouseId')
-      .select(['s.warehouseId', 'w.name as warehouseName', 'w.city as warehouseCity', 's.qty', 'p.purchase'])
-      .where('s.businessId', '=', this.db.businessId)
+      .selectFrom('app.stock_lots as l')
+      .innerJoin('app.products as p', 'p.id', 'l.product_id')
+      .innerJoin('app.warehouses as w', 'w.id', 'l.warehouse_id')
+      .select([
+        'l.warehouse_id as warehouseId',
+        'w.name as warehouseName',
+        'w.city as warehouseCity',
+        sql<string>`sum(l.qty_remaining)`.as('qty'),
+        sql<string>`sum(l.qty_remaining * l.unit_cost)`.as('value'),
+      ])
+      .where('l.business_id', '=', this.db.businessId)
       .where('p.deletedAt', 'is', null)
+      .groupBy(['l.warehouse_id', 'w.name', 'w.city'])
       .execute();
-    return rows.map((r) => ({ ...r, purchase: Number(r.purchase) }));
+    return rows.map((r) => ({ ...r, qty: Number(r.qty), value: Number(r.value) }));
+  }
+
+  async findMarginAggregates(since: Date): Promise<MarginAggregateRow[]> {
+    const sum = (cond: ReturnType<typeof sql>, expr: ReturnType<typeof sql>) =>
+      sql<string>`coalesce(sum(case when ${cond} then ${expr} else 0 end), 0)`;
+    const sale = sql`m.type = 'out' and m.unit_price is not null`;
+    const ret = sql`m.type = 'in' and m.reason = 'retour'`;
+    const loss = sql`m.type = 'out' and m.unit_price is null and m.reason in ('casse', 'peremption', 'ajustement')`;
+    const qty = sql`m.qty`;
+    const rev = sql`m.qty * m.unit_price`;
+    const cost = sql`m.qty * coalesce(m.unit_cost, 0)`;
+    const rows = await this.db.q
+      .selectFrom('app.movements as m')
+      .innerJoin('app.products as p', 'p.id', 'm.productId')
+      .select([
+        'p.id as productId',
+        'p.name as productName',
+        'p.sku',
+        'p.unit',
+        sum(sale, qty).as('soldQty'),
+        sum(sale, rev).as('soldRevenue'),
+        sum(sale, cost).as('soldCost'),
+        sum(ret, qty).as('returnQty'),
+        sum(ret, rev).as('returnRevenue'),
+        sum(ret, cost).as('returnCost'),
+        sum(loss, qty).as('lossQty'),
+        sum(loss, cost).as('lossCost'),
+      ])
+      .where('m.business_id', '=', this.db.businessId)
+      .where('m.date', '>=', since)
+      .groupBy(['p.id', 'p.name', 'p.sku', 'p.unit'])
+      .execute();
+    return rows.map((r) => ({
+      ...r,
+      unit: String(r.unit),
+      soldQty: Number(r.soldQty),
+      soldRevenue: Number(r.soldRevenue),
+      soldCost: Number(r.soldCost),
+      returnQty: Number(r.returnQty),
+      returnRevenue: Number(r.returnRevenue),
+      returnCost: Number(r.returnCost),
+      lossQty: Number(r.lossQty),
+      lossCost: Number(r.lossCost),
+    }));
   }
 
   async findOutboundSince(since: Date): Promise<OutboundMovementRow[]> {
@@ -85,5 +139,49 @@ export class KyselyReportsRepository extends ReportsRepository {
       qty: m.qty,
       product: { id: m.productId, name: p_name, sku: p_sku, tone: p_tone },
     }));
+  }
+
+  async findSaleLinesSince(since: Date): Promise<SaleLineRow[]> {
+    // Bons: `out` adds, `retour` (customer return) subtracts. Aggregated in SQL.
+    const bons = await this.db.q
+      .selectFrom('app.delivery_note_lines as l')
+      .innerJoin('app.delivery_notes as n', 'n.id', 'l.delivery_note_id')
+      .innerJoin('app.products as p', 'p.id', 'l.product_id')
+      .leftJoin('app.customers as c', 'c.id', 'n.customer_id')
+      .select([
+        'p.id as productId',
+        'p.name as productName',
+        'p.sku',
+        'p.unit',
+        'c.id as customerId',
+        'c.name as customerName',
+        sql<string>`sum(case when n.type = 'retour' then -l.sent else l.sent end)`.as('qty'),
+      ])
+      .where('n.business_id', '=', this.db.businessId)
+      .where('n.type', 'in', ['out', 'retour'])
+      .where('n.status', '!=', 'cancelled')
+      .where('n.date', '>=', since)
+      .groupBy(['p.id', 'p.name', 'p.sku', 'p.unit', 'c.id', 'c.name'])
+      .execute();
+    const tickets = await this.db.q
+      .selectFrom('app.po_ticket_lines as l')
+      .innerJoin('app.po_tickets as t', 't.id', 'l.ticketId')
+      .innerJoin('app.products as p', 'p.id', 'l.productId')
+      .leftJoin('app.customers as c', 'c.id', 't.customerId')
+      .select([
+        'p.id as productId',
+        'p.name as productName',
+        'p.sku',
+        'p.unit',
+        'c.id as customerId',
+        'c.name as customerName',
+        sql<string>`sum(l.qty)`.as('qty'),
+      ])
+      .where('t.business_id', '=', this.db.businessId)
+      .where('t.parked', '=', false)
+      .where('t.date', '>=', since)
+      .groupBy(['p.id', 'p.name', 'p.sku', 'p.unit', 'c.id', 'c.name'])
+      .execute();
+    return [...bons, ...tickets].map((r) => ({ ...r, unit: String(r.unit), qty: Number(r.qty) }));
   }
 }

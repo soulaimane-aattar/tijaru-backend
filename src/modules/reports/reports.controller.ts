@@ -44,4 +44,16 @@ export class ReportsController {
   top(@Query(new ZodValidationPipe(DaysQuerySchema)) query: DaysQuery): Promise<unknown> {
     return this.svc.top(query);
   }
+
+  @Get('margins')
+  @RequireCap('reports.view')
+  margins(@Query(new ZodValidationPipe(DaysQuerySchema)) query: DaysQuery): Promise<unknown> {
+    return this.svc.margins(query);
+  }
+
+  @Get('sales-by-product')
+  @RequireCap('reports.view')
+  salesByProduct(@Query(new ZodValidationPipe(DaysQuerySchema)) query: DaysQuery): Promise<unknown> {
+    return this.svc.salesByProduct(query);
+  }
 }

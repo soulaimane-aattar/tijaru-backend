@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
 import type { INestApplication } from '@nestjs/common';
+import { sql } from 'kysely';
 
 import { closeTestDb, testDb } from './helpers/db';
 import {
@@ -560,6 +561,99 @@ describe('Stock lots (e2e)', () => {
       const mv = await sellViaPos(ctx, lp.id, { qty: 10, priceHt: 20 });
       expect(mv.unit_cost).toBe('15.0000');
       expect(await invariantViolations([lp.id])).toEqual([]);
+    });
+  });
+  describe('reports: margins and stock value from lots', () => {
+    let rp: { id: string };
+    let wh2: string;
+    const get = (path: string) => api(app).get(`/api/v1${path}`).set(bearer(ctx.token)).expect(200);
+    const rowOf = async (id: string) =>
+      ((await get('/reports/margins?days=30')).body.rows as { product: { id: string }; margin: number }[]).find(
+        (r) => r.product.id === id,
+      );
+    const totalValue = async (): Promise<number> => (await get('/reports/value')).body.total.value;
+    const lotsValue = async (): Promise<number> => {
+      const r = await testDb
+        .selectFrom('app.stock_lots as l')
+        .innerJoin('app.products as p', 'p.id', 'l.product_id')
+        .select(sql<string>`coalesce(sum(l.qty_remaining * l.unit_cost), 0)`.as('v'))
+        .where('p.deletedAt', 'is', null)
+        .executeTakeFirstOrThrow();
+      return Math.round(Number(r.v) * 100) / 100;
+    };
+
+    beforeAll(async () => {
+      wh2 = (
+        await testDb.selectFrom('app.warehouses').select('id').where('id', '<>', ctx.warehouseId).executeTakeFirstOrThrow()
+      ).id;
+      rp = await seedProduct(ctx, { purchase: 10, stock: [{ warehouseId: ctx.warehouseId, qty: 60 }] });
+      await stockIn(ctx, rp.id, 100, 14);
+      await sellViaPos(ctx, rp.id, { qty: 50, priceHt: 20 });
+      await sellViaPos(ctx, rp.id, { qty: 30, priceHt: 20 });
+    });
+
+    it('margin uses the cost of the lots actually consumed', async () => {
+      expect(await rowOf(rp.id)).toMatchObject({
+        qtySold: 80, revenue: 1600, cogs: 880, margin: 720, marginPct: 45, lossQty: 0, lossCost: 0,
+      });
+    });
+
+    it('a custom selling price changes the margin of that sale only', async () => {
+      await sellViaPos(ctx, rp.id, { qty: 10, priceHt: 12 }); // below cost 14
+      expect(await rowOf(rp.id)).toMatchObject({ qtySold: 90, revenue: 1720, cogs: 1020, margin: 700 });
+    });
+
+    it('a customer return reduces revenue and cost', async () => {
+      const m = await seedProduct(ctx, { purchase: 10, stock: [{ warehouseId: ctx.warehouseId, qty: 20 }] });
+      const customerId = (await testDb.selectFrom('app.customers').select('id').executeTakeFirstOrThrow()).id;
+      const bl = await api(app)
+        .post('/api/v1/delivery-notes')
+        .set(bearer(ctx.token))
+        .send({ type: 'out', customerId, lines: [{ productId: m.id, label: 'x', ordered: 10, sent: 10, unitPrice: 20 }] })
+        .expect(201);
+      await api(app).post(`/api/v1/delivery-notes/${bl.body.id}/sign`).set(bearer(ctx.token)).send({}).expect(204);
+      expect(await rowOf(m.id)).toMatchObject({ qtySold: 10, revenue: 200, cogs: 100 });
+      await api(app)
+        .post(`/api/v1/delivery-notes/${bl.body.id}/return`)
+        .set(bearer(ctx.token))
+        .send({ lines: [{ lineId: bl.body.lines[0].id, qty: 4 }] })
+        .expect(201);
+      expect(await rowOf(m.id)).toMatchObject({ qtySold: 6, revenue: 120, cogs: 60, margin: 60, marginPct: 50 });
+    });
+
+    it('breakage is a loss, not a negative margin', async () => {
+      const before = (await rowOf(rp.id))!;
+      const total0 = (await get('/reports/margins?days=30')).body.total.lossCost as number;
+      await api(app)
+        .post('/api/v1/movements')
+        .set(bearer(ctx.token))
+        .send({ type: 'out', reason: 'casse', productId: rp.id, warehouseId: ctx.warehouseId, qty: 2 })
+        .expect(201);
+      const body = (await get('/reports/margins?days=30')).body;
+      const row = body.rows.find((r: { product: { id: string } }) => r.product.id === rp.id);
+      expect(row).toMatchObject({ margin: before.margin, qtySold: 90, lossQty: 2, lossCost: 28 }); // 2 x 14
+      expect(body.total.lossCost).toBeCloseTo(total0 + 28, 2);
+    });
+
+    it('stock value is the sum of what is left in each lot', async () => {
+      const v0 = await totalValue();
+      expect(v0).toBe(await lotsValue());
+      const m = await seedProduct(ctx, { purchase: 99 }); // catalogue price must not matter
+      await stockIn(ctx, m.id, 10, 3);
+      expect(await totalValue()).toBeCloseTo(v0 + 30, 2);
+      expect(await totalValue()).toBe(await lotsValue());
+    });
+
+    it('a transfer is neither a sale nor a loss and keeps total stock value', async () => {
+      const t = await seedProduct(ctx, { purchase: 10, stock: [{ warehouseId: ctx.warehouseId, qty: 30 }] });
+      const v0 = await totalValue();
+      await api(app)
+        .post('/api/v1/movements')
+        .set(bearer(ctx.token))
+        .send({ type: 'transfer', reason: 'transfert', productId: t.id, warehouseId: ctx.warehouseId, toWarehouseId: wh2, qty: 30 })
+        .expect(201);
+      expect(await totalValue()).toBe(v0);
+      expect(await rowOf(t.id)).toBeUndefined(); // no sale, no loss, no row
     });
   });
 });

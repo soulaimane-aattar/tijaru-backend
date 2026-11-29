@@ -37,7 +37,7 @@ export class ReportsService {
     return this.reports.findExpiring(horizon);
   }
 
-  /** Stock value per warehouse (HT): Σ(qty × purchase). */
+  /** Stock value per warehouse (HT): Σ(qty_remaining × unit_cost) over the stock lots. */
   async value(): Promise<unknown> {
     const rows = await this.reports.findStockValueRows();
     const byWarehouse = new Map<
@@ -47,7 +47,7 @@ export class ReportsService {
     let grandValue = 0;
     let grandUnits = 0;
     for (const row of rows) {
-      const value = row.purchase * row.qty;
+      const { value } = row;
       grandValue += value;
       grandUnits += row.qty;
       const entry = byWarehouse.get(row.warehouseId) ?? {
@@ -71,6 +71,38 @@ export class ReportsService {
     };
   }
 
+  /** Margin per product from the cost of the lots consumed; losses (casse, péremption, ajustement) reported apart. */
+  async margins(q: DaysQuery): Promise<unknown> {
+    const aggs = await this.reports.findMarginAggregates(new Date(Date.now() - q.days * DAY_MS));
+    const pct = (margin: number, revenue: number): number | null =>
+      revenue === 0 ? null : Math.round((margin / revenue) * 1000) / 10;
+    const r2 = (n: number): number => Math.round(n * 100) / 100;
+    const rows = aggs
+      .map((a) => {
+        const revenue = a.soldRevenue - a.returnRevenue;
+        const cogs = a.soldCost - a.returnCost;
+        return {
+          product: { id: a.productId, name: a.productName, sku: a.sku, unit: a.unit },
+          qtySold: round3(a.soldQty - a.returnQty),
+          revenue: r2(revenue),
+          cogs: r2(cogs),
+          margin: r2(revenue - cogs),
+          marginPct: pct(revenue - cogs, revenue),
+          lossQty: round3(a.lossQty),
+          lossCost: r2(a.lossCost),
+        };
+      })
+      .filter((r) => r.qtySold !== 0 || r.revenue !== 0 || r.lossQty !== 0)
+      .sort((a, b) => b.margin - a.margin);
+    const sumOf = (f: (r: (typeof rows)[number]) => number): number => r2(rows.reduce((s, r) => s + f(r), 0));
+    const revenue = sumOf((r) => r.revenue);
+    const margin = sumOf((r) => r.margin);
+    return {
+      total: { revenue, cogs: sumOf((r) => r.cogs), margin, marginPct: pct(margin, revenue), lossCost: sumOf((r) => r.lossCost) },
+      rows,
+    };
+  }
+
   /** Top outbound products in the last N days. */
   async top(q: DaysQuery): Promise<unknown> {
     const since = new Date(Date.now() - q.days * DAY_MS);
@@ -85,5 +117,34 @@ export class ReportsService {
       .map((e) => ({ ...e, qty: round3(e.qty) }))
       .sort((a, b) => b.qty - a.qty)
       .slice(0, 10);
+  }
+
+  /** Sales per product with per-customer breakdown (qty in the product's unit, e.g. kg). */
+  async salesByProduct(q: DaysQuery): Promise<unknown> {
+    const rows = await this.reports.findSaleLinesSince(new Date(Date.now() - q.days * DAY_MS));
+    type Cust = { customerId: string | null; name: string | null; qty: number };
+    const byProduct = new Map<
+      string,
+      { product: { id: string; name: string; sku: string; unit: string }; qty: number; customers: Map<string, Cust> }
+    >();
+    for (const r of rows) {
+      const e = byProduct.get(r.productId) ?? {
+        product: { id: r.productId, name: r.productName, sku: r.sku, unit: r.unit },
+        qty: 0,
+        customers: new Map<string, Cust>(),
+      };
+      e.qty += r.qty;
+      const c = e.customers.get(r.customerId ?? '') ?? { customerId: r.customerId, name: r.customerName, qty: 0 };
+      c.qty += r.qty;
+      e.customers.set(r.customerId ?? '', c);
+      byProduct.set(r.productId, e);
+    }
+    return [...byProduct.values()]
+      .map((e) => ({
+        product: e.product,
+        qty: round3(e.qty),
+        customers: [...e.customers.values()].map((c) => ({ ...c, qty: round3(c.qty) })).sort((a, b) => b.qty - a.qty),
+      }))
+      .sort((a, b) => b.qty - a.qty);
   }
 }
