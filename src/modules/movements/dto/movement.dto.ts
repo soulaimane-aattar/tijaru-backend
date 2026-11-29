@@ -27,8 +27,16 @@ export const CreateMovementSchema = z
     batch: z.string().max(80).optional(),
     expiry: z.coerce.date().optional(),
     date: z.coerce.date().optional(),
+    unitCost: z.coerce.number().min(0).max(9_999_999).optional(),
   })
   .superRefine((m, ctx) => {
+    if (m.unitCost !== undefined && m.type !== 'in') {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['unitCost'],
+        message: 'unit_cost_only_for_in',
+      });
+    }
     if (m.type === 'transfer') {
       if (!m.toWarehouseId) {
         ctx.addIssue({
