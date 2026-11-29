@@ -76,6 +76,7 @@ const repo = (): jest.Mocked<DeliveryNotesRepository> =>
     listCustomerPayments: jest.fn().mockResolvedValue([]),
     listOpenBonsForCustomer: jest.fn().mockResolvedValue([]),
     findReturnedQtyByProduct: jest.fn().mockResolvedValue(new Map()),
+    findSaleUnitCost: jest.fn().mockResolvedValue(null),
   }) as unknown as jest.Mocked<DeliveryNotesRepository>;
 
 const products = (): jest.Mocked<ProductPriceLookup> =>
@@ -354,7 +355,7 @@ describe('DeliveryNotesService.sign', () => {
       detail({
         type: 'out',
         lines: [
-          { id: 'l1', productId: PROD, label: 'Coca 33cl', ordered: 10, sent: 4, unitPrice: 0 },
+          { id: 'l1', productId: PROD, label: 'Coca 33cl', ordered: 10, sent: 4, unitPrice: 25 },
           { id: 'l2', productId: 'p2', label: 'Fanta 33cl', ordered: 5, sent: 0, unitPrice: 0 },
         ],
       }),
@@ -368,7 +369,7 @@ describe('DeliveryNotesService.sign', () => {
         type: 'out',
         reason: 'vente',
         ref: 'BL-2026-0001',
-        lines: [{ productId: PROD, warehouseId: 'wh1', delta: -4 }],
+        lines: [{ productId: PROD, warehouseId: 'wh1', delta: -4, unitPrice: 25 }],
       }),
     );
     expect(r.markSigned).toHaveBeenCalled();
@@ -387,7 +388,7 @@ describe('DeliveryNotesService.sign', () => {
     await makeSvc(r, products(), l).sign(BID, 'dn1', actor, 'wh-chosen');
     expect(l.post).toHaveBeenCalledWith(
       expect.objectContaining({
-        lines: [{ productId: PROD, warehouseId: 'wh-chosen', delta: -4 }],
+        lines: [{ productId: PROD, warehouseId: 'wh-chosen', delta: -4, unitPrice: 0 }],
       }),
     );
     expect(r.findDefaultWarehouseId).not.toHaveBeenCalled();
@@ -431,7 +432,7 @@ describe('DeliveryNotesService.sign', () => {
         type: 'in_',
         customerId: null,
         supplierId: SUPPLIER,
-        lines: [{ id: 'l1', productId: PROD, label: 'Coca 33cl', ordered: 10, sent: 6, unitPrice: 0 }],
+        lines: [{ id: 'l1', productId: PROD, label: 'Coca 33cl', ordered: 10, sent: 6, unitPrice: 9 }],
       }),
     );
     const l = ledger();
@@ -440,10 +441,68 @@ describe('DeliveryNotesService.sign', () => {
       expect.objectContaining({
         type: 'in',
         reason: 'achat',
-        lines: [{ productId: PROD, warehouseId: 'wh1', delta: 6 }],
+        lines: [{ productId: PROD, warehouseId: 'wh1', delta: 6, unitCost: 9 }],
       }),
     );
     expect(r.markSigned).toHaveBeenCalled();
+  });
+
+  it('sign(out) keeps two lines of the same product separate, each with its own price', async () => {
+    const r = repo();
+    r.findDetail.mockResolvedValue(
+      detail({
+        type: 'out',
+        lines: [
+          { id: 'l1', productId: PROD, label: 'Coca', ordered: 5, sent: 5, unitPrice: 25 },
+          { id: 'l2', productId: PROD, label: 'Coca', ordered: 3, sent: 3, unitPrice: 30 },
+        ],
+      }),
+    );
+    const l = ledger();
+    await makeSvc(r, products(), l).sign(BID, 'dn1', actor);
+    expect(l.post.mock.calls[0]![0].lines).toEqual([
+      { productId: PROD, warehouseId: 'wh1', delta: -5, unitPrice: 25 },
+      { productId: PROD, warehouseId: 'wh1', delta: -3, unitPrice: 30 },
+    ]);
+  });
+
+  describe('sign(retour)', () => {
+    const rt = (): DeliveryDetail =>
+      detail({
+        id: 'rt1',
+        number: 'RT-2026-0001',
+        type: 'retour',
+        returnOfId: 'dn1',
+        lines: [{ id: 'rl1', productId: PROD, label: 'Coca', ordered: 4, sent: 4, unitPrice: 25 }],
+      });
+    const setup = (saleCost: number | null) => {
+      const r = repo();
+      r.findDetail.mockImplementation((_b, id) =>
+        Promise.resolve(id === 'rt1' ? rt() : detail({ id: 'dn1', number: 'BL-2026-0001' })),
+      );
+      r.findSaleUnitCost.mockResolvedValue(saleCost);
+      return r;
+    };
+
+    it('restocks at the cost the original sale consumed', async () => {
+      const r = setup(10);
+      const l = ledger();
+      await makeSvc(r, products(), l).sign(BID, 'rt1', actor);
+      expect(r.findSaleUnitCost).toHaveBeenCalledWith('BL-2026-0001', PROD);
+      expect(l.post).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'in',
+          reason: 'retour',
+          lines: [{ productId: PROD, warehouseId: 'wh1', delta: 4, unitPrice: 25, unitCost: 10 }],
+        }),
+      );
+    });
+
+    it('sends no unitCost when the sale has no recorded cost (pre-migration)', async () => {
+      const l = ledger();
+      await makeSvc(setup(null), products(), l).sign(BID, 'rt1', actor);
+      expect(l.post.mock.calls[0]![0].lines[0]!.unitCost).toBeUndefined();
+    });
   });
 
   it('sign(order) does not touch stock', async () => {
@@ -731,8 +790,8 @@ describe('DeliveryNotesService.sign — stock integration (configurable)', () =>
     expect(posted).toMatchObject({ businessId: BID, type: 'out', reason: 'vente', ref: 'BL-2026-0001' });
     // Only lines with sent > 0 post — and BL deltas are negative (decrement).
     expect(posted.lines).toEqual([
-      { productId: PROD, warehouseId: 'wh1', delta: -4 },
-      { productId: 'p2', warehouseId: 'wh1', delta: -3 },
+      { productId: PROD, warehouseId: 'wh1', delta: -4, unitPrice: 5 },
+      { productId: 'p2', warehouseId: 'wh1', delta: -3, unitPrice: 12 },
     ]);
     expect(r.markSigned).toHaveBeenCalledTimes(1);
   });
@@ -753,7 +812,7 @@ describe('DeliveryNotesService.sign — stock integration (configurable)', () =>
 
     const posted = l.post.mock.calls[0]![0];
     expect(posted).toMatchObject({ type: 'in', reason: 'achat', ref: 'BR-2026-0007' });
-    expect(posted.lines).toEqual([{ productId: PROD, warehouseId: 'wh1', delta: 10 }]);
+    expect(posted.lines).toEqual([{ productId: PROD, warehouseId: 'wh1', delta: 10, unitCost: 5 }]);
   });
 
   it('signing a BC never touches the ledger (no stock effect)', async () => {

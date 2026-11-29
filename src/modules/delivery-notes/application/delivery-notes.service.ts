@@ -369,11 +369,25 @@ export class DeliveryNotesService {
           if (!warehouseId) throw new ValidationError('no_default_warehouse');
           const direction = inv.type === 'out' ? -1 : 1;
           const reason = inv.type === 'out' ? 'vente' : inv.type === 'in_' ? 'achat' : 'retour';
-          const lines: LedgerLine[] = linesToPost.map((l) => ({
-            productId: l.productId,
-            warehouseId,
-            delta: direction * l.sent,
-          }));
+          // Bon prices are HT. Receipts cost the lot at the line price; sales and returns
+          // snapshot it as the selling price. A return re-enters at the cost the original
+          // sale consumed (null for pre-migration sales: the ledger falls back to avg cost).
+          const original =
+            inv.type === 'retour' && inv.returnOfId
+              ? await this.repo.findDetail(businessId, inv.returnOfId)
+              : null;
+          const lines: LedgerLine[] = [];
+          for (const l of linesToPost) {
+            const price = Number(l.unitPrice);
+            const line: LedgerLine = { productId: l.productId, warehouseId, delta: direction * l.sent };
+            if (inv.type === 'in_') line.unitCost = price;
+            else line.unitPrice = price;
+            if (original) {
+              const cost = await this.repo.findSaleUnitCost(original.number, l.productId);
+              if (cost !== null) line.unitCost = cost;
+            }
+            lines.push(line);
+          }
           await this.ledger.post({
             businessId,
             userId: actor.id,
