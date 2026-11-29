@@ -74,6 +74,7 @@ const repo = (): jest.Mocked<DeliveryNotesRepository> =>
     findPayments: jest.fn().mockResolvedValue([]),
     listCustomerDebts: jest.fn().mockResolvedValue([]),
     listCustomerPayments: jest.fn().mockResolvedValue([]),
+    listOpenBonsForCustomer: jest.fn().mockResolvedValue([]),
     findReturnedQtyByProduct: jest.fn().mockResolvedValue(new Map()),
   }) as unknown as jest.Mocked<DeliveryNotesRepository>;
 
@@ -592,6 +593,38 @@ describe('DeliveryNotesService.addPayment', () => {
     await expect(
       makeSvc(r, products()).addPayment(BID, 'dn1', { amount: 10, method: 'cash' }, actor),
     ).rejects.toMatchObject({ response: { code: 'payments_only_on_delivery' } });
+  });
+});
+
+describe('DeliveryNotesService.payCustomerDebt', () => {
+  const open = [
+    { id: 'a', remaining: 30 },
+    { id: 'b', remaining: 50 },
+  ];
+
+  it('allocates oldest bon first and spills into the next', async () => {
+    const r = repo();
+    r.listOpenBonsForCustomer.mockResolvedValue(open);
+    await makeSvc(r, products()).payCustomerDebt(BID, 'c1', { amount: 45, method: 'cash' }, actor);
+    const calls = r.addPayment.mock.calls.map((c: any[]) => [c[0].deliveryNoteId, c[0].amount]);
+    expect(calls).toEqual([
+      ['a', 30],
+      ['b', 15],
+    ]);
+  });
+
+  it('rejects more than the total owed', async () => {
+    const r = repo();
+    r.listOpenBonsForCustomer.mockResolvedValue(open);
+    await expect(
+      makeSvc(r, products()).payCustomerDebt(BID, 'c1', { amount: 81, method: 'cash' }, actor),
+    ).rejects.toMatchObject({ response: { code: 'overpay' } });
+  });
+
+  it('rejects when nothing is owed', async () => {
+    await expect(
+      makeSvc(repo(), products()).payCustomerDebt(BID, 'c1', { amount: 1, method: 'cash' }, actor),
+    ).rejects.toMatchObject({ response: { code: 'no_debt' } });
   });
 });
 
