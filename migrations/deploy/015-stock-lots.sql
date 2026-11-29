@@ -6,6 +6,8 @@
 -- Existing stock is backfilled as one 'opening' lot per stock level.
 BEGIN;
 SET LOCAL lock_timeout = '10s';
+-- No stock write may land between the backfill snapshot and COMMIT (reads stay allowed).
+LOCK TABLE app.stock_levels IN EXCLUSIVE MODE;
 
 CREATE TABLE app.stock_lots (
     id text PRIMARY KEY,
@@ -25,6 +27,9 @@ CREATE TABLE app.stock_lots (
 CREATE INDEX stock_lots_fifo_idx
     ON app.stock_lots (business_id, product_id, warehouse_id, received_at, id)
     WHERE qty_remaining > 0;
+-- FK lookups for ON DELETE SET NULL when a movement is deleted (tenant purge, demo unseed).
+CREATE INDEX stock_lots_source_movement_idx
+    ON app.stock_lots (source_movement_id) WHERE source_movement_id IS NOT NULL;
 
 CREATE TABLE app.lot_consumptions (
     id text PRIMARY KEY,

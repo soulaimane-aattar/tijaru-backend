@@ -8,7 +8,7 @@ RESET client_min_messages;
 
 BEGIN;
 
-SELECT plan(15);
+SELECT plan(16);
 
 -- Fixtures (as superuser, before impersonation)
 SELECT set_config('test.biz_a', tests.create_business('Biz A', 'a@t.com'), false);
@@ -23,6 +23,7 @@ SELECT has_table('app', 'stock_lots', 'stock_lots exists');
 SELECT has_table('app', 'lot_consumptions', 'lot_consumptions exists');
 SELECT has_column('app', 'movements', 'unit_cost', 'movements.unit_cost exists');
 SELECT has_column('app', 'movements', 'unit_price', 'movements.unit_price exists');
+SELECT has_index('app', 'stock_lots', 'stock_lots_source_movement_idx', ARRAY['source_movement_id'], 'stock_lots.source_movement_id is indexed');
 
 -- constraints
 SELECT throws_ok(
