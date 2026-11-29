@@ -15,7 +15,8 @@ export type LedgerLine = {
    *     would silently invert source and destination.
    */
   delta: number;
-  unitCost?: number; // optional, for WAC on positive deltas
+  unitCost?: number; // cost of the lot opened by a positive delta (default: avgCost, then products.purchase)
+  unitPrice?: number; // selling price HT, snapshotted on the movement (margins)
   batch?: string | null;
   expiry?: Date | null;
 };

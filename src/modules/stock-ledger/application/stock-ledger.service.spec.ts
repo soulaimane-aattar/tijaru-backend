@@ -20,7 +20,9 @@ const setup = (
   script: {
     existing?: { qty: number; avgCost: number } | undefined;
     updated?: bigint;
+    lotUpdated?: bigint;
     purchase?: number;
+    lots?: { id: string; qty_remaining: number; unit_cost: number }[];
   } = {},
 ) => {
   const calls: Call[] = [];
@@ -40,14 +42,23 @@ const setup = (
           if (name === 'executeTakeFirst') {
             return async () =>
               op === 'update'
-                ? { numUpdatedRows: script.updated ?? 1n }
+                ? {
+                    numUpdatedRows:
+                      table === 'app.stock_lots'
+                        ? (script.lotUpdated ?? 1n)
+                        : (script.updated ?? 1n),
+                  }
                 : table === 'app.products'
                   ? { purchase: script.purchase ?? 0 }
                   : script.existing;
           }
           if (name === 'executeTakeFirstOrThrow')
             return async () => ({ id: 'm1', ...(call.args.values as object) });
-          if (name === 'execute') return async () => [];
+          if (name === 'execute')
+            return async () =>
+              op === 'select' && table === 'app.stock_lots'
+                ? (script.lots ?? [{ id: 'lot1', qty_remaining: 1000, unit_cost: 1 }])
+                : [];
           return (...a: unknown[]) => {
             if (name === 'values') call.args.values = a[0];
             if (name === 'where') ((call.args.where ??= []) as unknown[]).push(a);
@@ -131,10 +142,10 @@ describe('StockLedgerService.post', () => {
     });
   });
 
-  it('creates stock row with unitCost as avgCost when missing on positive delta', async () => {
+  it('creates the stock row with a rounded qty when missing on positive delta', async () => {
     const { svc, calls } = setup();
     await svc.post(
-      basePost({ lines: [{ productId: PID, warehouseId: WH, delta: 4, unitCost: 3 }] }),
+      basePost({ lines: [{ productId: PID, warehouseId: WH, delta: 0.1 + 0.2, unitCost: 3 }] }),
     );
 
     const [ins] = find(calls, 'insert', 'app.stock_levels');
@@ -142,8 +153,7 @@ describe('StockLedgerService.post', () => {
       productId: PID,
       warehouseId: WH,
       businessId: BID,
-      qty: 4,
-      avgCost: 3,
+      qty: 0.3,
     });
   });
 
@@ -165,18 +175,55 @@ describe('StockLedgerService.post', () => {
     expect(result[0]).toMatchObject({ toWarehouseId: WH2 });
   });
 
-  it('updates avgCost using weighted average on positive delta with unitCost', async () => {
-    const { svc, calls } = setup({ existing: { qty: 10, avgCost: 5 } });
-    await svc.post(
-      basePost({ lines: [{ productId: PID, warehouseId: WH, delta: 10, unitCost: 10 }] }),
+  /** avgCost writes: the post-line recompute from the level's lots (no arithmetic in the upsert). */
+  const avgCostRefreshes = (calls: Call[]) =>
+    find(calls, 'update', 'app.stock_levels').filter(
+      (c) => (c.args.set as Record<string, unknown> | undefined)?.avgCost !== undefined,
     );
 
-    const [ins] = find(calls, 'insert', 'app.stock_levels');
+  it('recomputes avgCost from the lots after every line, in or out', async () => {
+    const inn = setup({ existing: { qty: 10, avgCost: 5 } });
+    await inn.svc.post(
+      basePost({ lines: [{ productId: PID, warehouseId: WH, delta: 10, unitCost: 10 }] }),
+    );
+    const [ins] = find(inn.calls, 'insert', 'app.stock_levels');
     expect(qtyDelta(ins!.args.conflict)).toBe(10);
-    expect(ins!.args.conflict).toMatchObject({ avgCost: 7.5 });
+    expect(ins!.args.conflict).not.toHaveProperty('avgCost');
+    const [refresh] = avgCostRefreshes(inn.calls);
+    expect(refresh!.args.where).toEqual(
+      expect.arrayContaining([
+        ['productId', '=', PID],
+        ['warehouseId', '=', WH],
+        ['businessId', '=', BID],
+      ]),
+    );
+
+    const out = setup();
+    await out.svc.post(
+      basePost({
+        type: 'out',
+        reason: 'vente',
+        lines: [{ productId: PID, warehouseId: WH, delta: -2 }],
+      }),
+    );
+    expect(avgCostRefreshes(out.calls)).toHaveLength(1);
+
+    const t = setup();
+    await t.svc.post(
+      basePost({
+        type: 'transfer',
+        reason: 'transfert',
+        toWarehouseId: WH2,
+        lines: [{ productId: PID, warehouseId: WH, delta: -3 }],
+      }),
+    );
+    expect(avgCostRefreshes(t.calls).map((c) => (c.args.where as unknown[][])[1])).toEqual([
+      ['warehouseId', '=', WH],
+      ['warehouseId', '=', WH2],
+    ]);
   });
 
-  it('leaves avgCost untouched on negative delta', async () => {
+  it('decrements the level conditionally on negative delta (the stock guard)', async () => {
     const { svc, calls } = setup();
     await svc.post(
       basePost({
@@ -206,6 +253,83 @@ describe('StockLedgerService.post', () => {
     await expect(post()).rejects.toBeInstanceOf(ValidationError);
     await expect(post()).rejects.toMatchObject({
       response: expect.objectContaining({ title: 'transfer_missing_destination' }),
+    });
+  });
+
+  describe('consumes lots FIFO on every decrease', () => {
+    const out = (delta: number, over: Partial<LedgerPost> = {}) =>
+      basePost({
+        type: 'out',
+        reason: 'vente',
+        lines: [{ productId: PID, warehouseId: WH, delta, unitPrice: 20 }],
+        ...over,
+      });
+    const lots = [
+      { id: 'a', qty_remaining: 10, unit_cost: 10 },
+      { id: 'b', qty_remaining: 100, unit_cost: 14 },
+    ];
+
+    it('decrements the oldest lots with guarded updates and records one consumption per slice', async () => {
+      const { svc, calls } = setup({ lots });
+      const [m] = await svc.post(out(-30));
+
+      const lotUpdates = find(calls, 'update', 'app.stock_lots');
+      expect(lotUpdates.map((c) => c.args.where)).toEqual([
+        [
+          ['id', '=', 'a'],
+          ['qty_remaining', '>=', 10],
+        ],
+        [
+          ['id', '=', 'b'],
+          ['qty_remaining', '>=', 20],
+        ],
+      ]);
+      expect(
+        lotUpdates.map((c) => deltaOf((c.args.set as { qty_remaining: unknown }).qty_remaining)),
+      ).toEqual([-10, -20]);
+      const [cons] = find(calls, 'insert', 'app.lot_consumptions');
+      expect(cons!.args.values).toMatchObject([
+        { lot_id: 'a', qty: 10, unit_cost: 10, movement_id: m!.id, business_id: BID },
+        { lot_id: 'b', qty: 20, unit_cost: 14, movement_id: m!.id, business_id: BID },
+      ]);
+      expect(m).toMatchObject({ unitCost: 12.6667, unitPrice: 20 });
+    });
+
+    it('locks the level row before the lots', async () => {
+      const { svc, calls } = setup({ lots });
+      await svc.post(out(-1));
+      const level = calls.findIndex((c) => c.op === 'update' && c.table === 'app.stock_levels');
+      const lotSelect = calls.findIndex((c) => c.op === 'select' && c.table === 'app.stock_lots');
+      expect(level).toBeGreaterThanOrEqual(0);
+      expect(lotSelect).toBeGreaterThan(level);
+    });
+
+    it('fails with lot_mismatch when lots cannot cover the quantity', async () => {
+      const { svc, calls } = setup({ lots: [{ id: 'a', qty_remaining: 1, unit_cost: 10 }] });
+      await expect(svc.post(out(-2))).rejects.toMatchObject({
+        response: expect.objectContaining({ title: 'lot_mismatch' }),
+      });
+      expect(find(calls, 'update', 'app.stock_lots')).toHaveLength(0);
+      expect(find(calls, 'insert', 'app.movements')).toHaveLength(0);
+    });
+
+    it('fails with lot_mismatch when a lot decrement matches no row', async () => {
+      const { svc } = setup({
+        lots: [{ id: 'a', qty_remaining: 5, unit_cost: 10 }],
+        lotUpdated: 0n,
+      });
+      await expect(svc.post(out(-2))).rejects.toMatchObject({
+        response: expect.objectContaining({ title: 'lot_mismatch' }),
+      });
+    });
+
+    it('transfer: consumes at the source, movement carries the consumed cost and no price', async () => {
+      const { svc, calls } = setup({ lots });
+      const [m] = await svc.post(
+        out(-15, { type: 'transfer', reason: 'transfert', toWarehouseId: WH2 }),
+      );
+      expect(find(calls, 'insert', 'app.lot_consumptions')).toHaveLength(1);
+      expect(m).toMatchObject({ unitCost: 11.3333, unitPrice: null }); // (10×10+5×14)/15
     });
   });
 
