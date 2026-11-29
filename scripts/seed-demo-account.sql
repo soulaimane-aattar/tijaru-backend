@@ -266,4 +266,23 @@ BEGIN
   RAISE NOTICE 'Demo account seeded: demo@tijaru.com / soul.123';
 END $$;
 
+-- ── Opening lots ──
+-- Stock above goes straight into stock_levels; the FIFO ledger refuses to sell what lots don't
+-- cover (lot_mismatch). Open an 'opening' lot for the positive gap only (re-runs add nothing),
+-- costed like migration 015: avgCost, else products.purchase. Demo business only.
+INSERT INTO app.stock_lots (id, business_id, product_id, warehouse_id, origin,
+                            qty_received, qty_remaining, unit_cost, received_at)
+SELECT 'lot_' || md5(random()::text || s."productId" || s."warehouseId"), s."businessId",
+       s."productId", s."warehouseId", 'opening', s.gap, s.gap,
+       CASE WHEN s."avgCost" > 0 THEN s."avgCost" ELSE p.purchase END, s."updatedAt"
+FROM (
+  SELECT sl.*, round((sl.qty - coalesce(l.q, 0))::numeric, 3)::float8 AS gap
+  FROM app.stock_levels sl
+  LEFT JOIN (SELECT product_id, warehouse_id, sum(qty_remaining) q FROM app.stock_lots
+             WHERE business_id = 'cdemo_biz_001' GROUP BY 1, 2) l
+    ON l.product_id = sl."productId" AND l.warehouse_id = sl."warehouseId"
+  WHERE sl."businessId" = 'cdemo_biz_001'
+) s JOIN app.products p ON p.id = s."productId"
+WHERE s.gap > 0;
+
 COMMIT;
