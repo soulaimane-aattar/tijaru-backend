@@ -21,14 +21,19 @@ export class StockLedgerService {
     return this.db.tx(async (q) => {
       const movements: LedgerMovement[] = [];
       for (const line of input.lines) {
-        await this.applyDelta(q, input.businessId, line);
-        if (input.type === 'transfer') {
-          await this.applyDelta(q, input.businessId, {
-            ...line,
-            warehouseId: input.toWarehouseId as string,
-            delta: -line.delta, // sign flip so positive = increment dest
-          });
-        }
+        const cost = await this.applyDelta(q, input.businessId, line);
+        // ponytail: transfer destination gets one lot at the resolved cost; Task 5 replaces it with per-slice lots.
+        const destLine: LedgerLine | null =
+          input.type === 'transfer'
+            ? {
+                ...line,
+                warehouseId: input.toWarehouseId as string,
+                delta: -line.delta, // sign flip so positive = increment dest
+              }
+            : null;
+        const destCost = destLine
+          ? await this.applyDelta(q, input.businessId, destLine)
+          : undefined;
         const row = await q
           .insertInto('app.movements')
           .values({
@@ -45,17 +50,63 @@ export class StockLedgerService {
             toWarehouseId: input.type === 'transfer' ? (input.toWarehouseId ?? null) : null,
             batch: line.batch ?? null,
             expiry: line.expiry ?? null,
+            unit_cost: cost ?? null,
           })
           .returningAll()
           .executeTakeFirstOrThrow();
+        const at = input.date ?? new Date();
+        if (cost !== undefined) await this.openLot(q, input, line, cost, row.id, at);
+        if (destLine && destCost !== undefined) {
+          await this.openLot(q, input, destLine, destCost, row.id, at);
+        }
         movements.push(camelRow(row));
       }
       return movements;
     });
   }
 
-  private async applyDelta(q: Kysely<DB>, businessId: string, line: LedgerLine): Promise<void> {
-    if (line.delta === 0) return;
+  private async openLot(
+    q: Kysely<DB>,
+    input: LedgerPost,
+    line: LedgerLine,
+    unitCost: number,
+    movementId: string,
+    receivedAt: Date,
+  ): Promise<void> {
+    const origin =
+      input.type === 'transfer'
+        ? 'transfer'
+        : input.reason === 'achat'
+          ? 'purchase'
+          : input.reason === 'retour'
+            ? 'return'
+            : 'adjustment';
+    await q
+      .insertInto('app.stock_lots')
+      .values({
+        id: newId(),
+        business_id: input.businessId,
+        product_id: line.productId,
+        warehouse_id: line.warehouseId,
+        origin,
+        qty_received: line.delta,
+        qty_remaining: line.delta,
+        unit_cost: unitCost,
+        received_at: receivedAt,
+        batch: line.batch ?? null,
+        expiry: line.expiry ?? null,
+        source_movement_id: movementId,
+      })
+      .execute();
+  }
+
+  /** Applies the stock-level change; for increases returns the cost the new lot must carry. */
+  private async applyDelta(
+    q: Kysely<DB>,
+    businessId: string,
+    line: LedgerLine,
+  ): Promise<number | undefined> {
+    if (line.delta === 0) return undefined;
     if (line.delta > 0) {
       // Lock row with FOR UPDATE to prevent concurrent avgCost corruption.
       const existing = await q
@@ -89,6 +140,15 @@ export class StockLedgerService {
           })),
         )
         .execute();
+      // Lot cost: explicit line cost, else the level's current average, else the catalogue purchase price.
+      if (line.unitCost != null) return line.unitCost;
+      if (Number(existing?.avgCost ?? 0) > 0) return Number(existing?.avgCost);
+      const prod = await q
+        .selectFrom('app.products')
+        .select(sql<number>`purchase::float8`.as('purchase'))
+        .where('id', '=', line.productId)
+        .executeTakeFirst();
+      return Number(prod?.purchase ?? 0);
     } else {
       const needed = Math.abs(line.delta);
       const r = await q
@@ -100,6 +160,7 @@ export class StockLedgerService {
         .where('qty', '>=', needed)
         .executeTakeFirst();
       if (r.numUpdatedRows === 0n) throw new ConflictError('insufficient_stock');
+      return undefined;
     }
   }
 }

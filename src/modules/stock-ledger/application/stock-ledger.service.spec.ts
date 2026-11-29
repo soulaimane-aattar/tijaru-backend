@@ -17,7 +17,11 @@ type Call = { op: string; table: string; args: Record<string, unknown> };
  * resulting values can be asserted, and `execute*` resolves from the scripted `existing` / `updated`.
  */
 const setup = (
-  script: { existing?: { qty: number; avgCost: number } | undefined; updated?: bigint } = {},
+  script: {
+    existing?: { qty: number; avgCost: number } | undefined;
+    updated?: bigint;
+    purchase?: number;
+  } = {},
 ) => {
   const calls: Call[] = [];
   const eb = (a: string, op: string, b: unknown) => ({ a, op, b });
@@ -35,7 +39,11 @@ const setup = (
         get: (_t, name: string) => {
           if (name === 'executeTakeFirst') {
             return async () =>
-              op === 'update' ? { numUpdatedRows: script.updated ?? 1n } : script.existing;
+              op === 'update'
+                ? { numUpdatedRows: script.updated ?? 1n }
+                : table === 'app.products'
+                  ? { purchase: script.purchase ?? 0 }
+                  : script.existing;
           }
           if (name === 'executeTakeFirstOrThrow')
             return async () => ({ id: 'm1', ...(call.args.values as object) });
@@ -76,7 +84,9 @@ const basePost = (over: Partial<LedgerPost> = {}): LedgerPost => ({
 
 /** Delta bound in a `roundedSum(column, delta)` expression (round((col + $delta)::numeric, 3)). */
 const deltaOf = (expr: unknown): unknown => {
-  const node = (expr as { toOperationNode(): { parameters: { value?: unknown }[] } }).toOperationNode();
+  const node = (
+    expr as { toOperationNode(): { parameters: { value?: unknown }[] } }
+  ).toOperationNode();
   return node.parameters[1]?.value;
 };
 const qtyDelta = (args: unknown): unknown => deltaOf((args as { qty: unknown }).qty);
@@ -196,6 +206,61 @@ describe('StockLedgerService.post', () => {
     await expect(post()).rejects.toBeInstanceOf(ValidationError);
     await expect(post()).rejects.toMatchObject({
       response: expect.objectContaining({ title: 'transfer_missing_destination' }),
+    });
+  });
+
+  describe('opens a lot on every increase', () => {
+    const lotOf = (calls: Call[]) =>
+      find(calls, 'insert', 'app.stock_lots').map((c) => c.args.values);
+
+    it('uses line.unitCost and maps reason achat to purchase', async () => {
+      const { svc, calls } = setup({ existing: { qty: 3, avgCost: 2 }, purchase: 9 });
+      const [m] = await svc.post(
+        basePost({ lines: [{ productId: PID, warehouseId: WH, delta: 5, unitCost: 4 }] }),
+      );
+      expect(lotOf(calls)).toMatchObject([
+        {
+          origin: 'purchase',
+          qty_received: 5,
+          qty_remaining: 5,
+          unit_cost: 4,
+          source_movement_id: expect.any(String),
+        },
+      ]);
+      expect(m).toMatchObject({ unitCost: 4 });
+    });
+
+    it('falls back to avgCost when > 0, else products.purchase; retour -> return, other -> adjustment', async () => {
+      const a = setup({ existing: { qty: 3, avgCost: 2.5 }, purchase: 9 });
+      await a.svc.post(basePost({ reason: 'retour' }));
+      expect(lotOf(a.calls)).toMatchObject([{ origin: 'return', unit_cost: 2.5 }]);
+
+      const b = setup({ existing: { qty: 0, avgCost: 0 }, purchase: 9 });
+      await b.svc.post(basePost({ reason: 'ajustement' }));
+      expect(lotOf(b.calls)).toMatchObject([{ origin: 'adjustment', unit_cost: 9 }]);
+    });
+
+    it('opens no lot on a decrement; transfer opens one at the destination', async () => {
+      const out = setup();
+      await out.svc.post(
+        basePost({
+          type: 'out',
+          reason: 'vente',
+          lines: [{ productId: PID, warehouseId: WH, delta: -2 }],
+        }),
+      );
+      expect(lotOf(out.calls)).toHaveLength(0);
+
+      const t = setup({ existing: { qty: 1, avgCost: 6 } });
+      await t.svc.post(
+        basePost({
+          type: 'transfer',
+          reason: 'transfert',
+          toWarehouseId: WH2,
+          lines: [{ productId: PID, warehouseId: WH, delta: -3 }],
+        }),
+      );
+      expect(lotOf(t.calls)).toMatchObject([{ warehouse_id: WH2, qty_received: 3, unit_cost: 6 }]);
     });
   });
 });
