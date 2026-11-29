@@ -107,6 +107,10 @@ export class KyselyPosRepository extends PosRepository {
       }
 
       if (!data.parked) {
+        // The ticket discount is a TTC amount on the whole ticket (total = TTC − discount): every
+        // line's revenue shrinks by the same share. TTC 0 → nothing to prorate.
+        const ttc = data.total + data.discount;
+        const keep = ttc > 0 ? data.total / ttc : 1;
         await this.stockLedger.post({
           businessId: data.businessId,
           userId: data.cashierId,
@@ -117,7 +121,7 @@ export class KyselyPosRepository extends PosRepository {
             productId: l.productId,
             warehouseId: data.warehouseId,
             delta: -l.qty,
-            unitPrice: round4(l.priceTtc / (1 + l.vat / 100)),
+            unitPrice: round4((l.priceTtc * keep) / (1 + l.vat / 100)),
           })),
         });
       }
