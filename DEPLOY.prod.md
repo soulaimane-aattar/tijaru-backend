@@ -26,6 +26,7 @@ cp .env.prod.example .env.prod
 # edit: strong POSTGRES_PASSWORD, matching DATABASE_URL, CORS_ORIGINS (Pages origin),
 #       admin creds, JWT secrets:  openssl rand -hex 32   (one per secret)
 
+export NPM_TOKEN=<GitHub PAT with read:packages>   # build-time only: installs the private @euras-tech/einvoice
 make deploy        # = docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
 ```
 
@@ -104,3 +105,18 @@ Referrer-Policy, and a clean 502 (not a crash) with the backend disconnected.
 
 - SPA deep links handled by `web/public/_redirects` (`/* /index.html 200`).
 - The Pages origin **must** be in the backend `CORS_ORIGINS`.
+
+## Stock lots (migration 015-stock-lots)
+
+FIFO costing + margins. Rehearsed on `backup-dev-20261116-154713.sql` (51 levels -> 49 opening lots, invariant 0 rows).
+
+1. **Back up first:** `make prod-backup` (dev: `make db-backup`).
+2. **Deploy in a quiet window:** `make prod-db-up`. The backfill is one `INSERT ... SELECT` (one `opening` lot per positive stock level, cost = `avgCost`, else `products.purchase`); the migration sets `lock_timeout 10s` and runs in one transaction.
+3. **Check:** run `scripts/check-lot-invariant.sql` (owner role): **zero rows expected**. A row = lots and `stock_levels` disagree; sales on that product return `lot_mismatch` until fixed (the ledger never self-heals).
+4. **Rollback:** revert of this change only (`migrations/revert/015-stock-lots.sql`, drops both tables and `movements.unit_cost/unit_price`) via the migration tool. Do not use `db-down` (reverts everything).
+5. Behaviour to know:
+   - The first lots are `opening` lots at the average cost; sales **before** the deploy carry no cost snapshot, so margins start at the deploy date.
+   - `GET/PATCH /products/:id/lots` require `products.viewPurchasePrice` (owner/admin/manager). Margins endpoint stays `reports.view`.
+   - `/reports/value` now values stock from lots.
+   - `prisma/seed.ts` now tops up opening lots; before this fix a freshly seeded dev DB returned `lot_mismatch` on every sale.
+   - Two migrations are numbered 015 (`015-invoice-prefixes`, `015-stock-lots`); names are unique so the plan accepts it. The `013`/`014`/`015-invoice-prefixes` deploy files must be committed with `sqitch.plan` or a deploy breaks.

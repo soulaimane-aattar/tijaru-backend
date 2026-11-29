@@ -400,6 +400,23 @@ export async function runSeed(opts: { silent?: boolean } = {}): Promise<void> {
       )
       .execute();
 
+    // ─── Opening lots ─────────────────────────────────────────────────────
+    // Stock above was written straight into stock_levels; the ledger (FIFO) needs lots that add up
+    // to it, otherwise every sale fails with lot_mismatch. Same costing as the migration 015 backfill.
+    await sql`
+      INSERT INTO app.stock_lots (id, business_id, product_id, warehouse_id, origin,
+                                  qty_received, qty_remaining, unit_cost, received_at)
+      SELECT 'lot_' || md5(s."productId" || s."warehouseId"), s."businessId", s."productId", s."warehouseId",
+             'opening', s.gap, s.gap,
+             CASE WHEN s."avgCost" > 0 THEN s."avgCost" ELSE p.purchase END, s."updatedAt"
+      FROM (
+        SELECT sl.*, round((sl.qty - coalesce(l.q, 0))::numeric, 3)::float8 AS gap
+        FROM app.stock_levels sl
+        LEFT JOIN (SELECT product_id, warehouse_id, sum(qty_remaining) q FROM app.stock_lots GROUP BY 1, 2) l
+          ON l.product_id = sl."productId" AND l.warehouse_id = sl."warehouseId"
+      ) s JOIN app.products p ON p.id = s."productId"
+      WHERE s.gap > 0`.execute(db);
+
     // ─── Summary ──────────────────────────────────────────────────────────
     const n = async (t: 'app.businesses' | 'app.warehouses' | 'app_auth.users' | 'app.categories' | 'app.suppliers' | 'app.customers' | 'app.products' | 'app.stock_levels' | 'app.movements' | 'app.purchase_orders' | 'app.notifications' | 'app.activities') =>
       Number((await db.selectFrom(t).select((eb) => eb.fn.countAll<string>().as('c')).executeTakeFirstOrThrow()).c);
