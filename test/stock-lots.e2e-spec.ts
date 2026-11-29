@@ -379,6 +379,17 @@ describe('Stock lots (e2e)', () => {
       ]);
     });
 
+    it('a bon de réception line without a price is costed from avgCost; with a price at that price', async () => {
+      const m = await seedProduct(ctx, { purchase: 5 });
+      await stockIn(ctx, m.id, 10, 10);
+      await stockIn(ctx, m.id, 10, 15); // level avgCost 12.5
+      await bon('in_', [{ productId: m.id, qty: 4, price: 0 }]);
+      await bon('in_', [{ productId: m.id, qty: 3, price: 9 }]);
+      const lots = (await lotsOf(m.id)).slice(-2);
+      expect(lots[0]).toMatchObject({ qty_received: 4, unit_cost: '12.5000' });
+      expect(lots[1]).toMatchObject({ qty_received: 3, unit_cost: '9.0000' });
+    });
+
     it('signing a BL stores the line price on the movement', async () => {
       const m = await seedProduct(ctx, { purchase: 10, stock: [{ warehouseId: wh, qty: 50 }] });
       const b = await bon('out', [{ productId: m.id, qty: 5, price: 25 }]);

@@ -505,6 +505,21 @@ describe('DeliveryNotesService.sign', () => {
     });
   });
 
+  it('sign(in_) sends no unitCost when the line price is 0 (not entered)', async () => {
+    const r = repo();
+    r.findDetail.mockResolvedValue(
+      detail({
+        type: 'in_',
+        customerId: null,
+        supplierId: SUPPLIER,
+        lines: [{ id: 'l1', productId: PROD, label: 'Coca 33cl', ordered: 10, sent: 6, unitPrice: 0 }],
+      }),
+    );
+    const l = ledger();
+    await makeSvc(r, products(), l).sign(BID, 'dn1', actor);
+    expect(l.post.mock.calls[0]![0].lines[0]).not.toHaveProperty('unitCost');
+  });
+
   it('sign(order) does not touch stock', async () => {
     const r = repo();
     r.findDetail.mockResolvedValue(

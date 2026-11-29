@@ -380,8 +380,9 @@ export class DeliveryNotesService {
           for (const l of linesToPost) {
             const price = Number(l.unitPrice);
             const line: LedgerLine = { productId: l.productId, warehouseId, delta: direction * l.sent };
-            if (inv.type === 'in_') line.unitCost = price;
-            else line.unitPrice = price;
+            // price 0 = not entered on the BR: let the ledger cost from avgCost / purchase
+            if (inv.type !== 'in_') line.unitPrice = price;
+            else if (Number.isFinite(price) && price > 0) line.unitCost = price;
             if (original) {
               const cost = await this.repo.findSaleUnitCost(original.number, l.productId);
               if (cost !== null) line.unitCost = cost;
