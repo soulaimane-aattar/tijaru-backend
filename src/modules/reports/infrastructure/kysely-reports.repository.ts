@@ -82,11 +82,12 @@ export class KyselyReportsRepository extends ReportsRepository {
   async findMarginAggregates(since: Date): Promise<MarginAggregateRow[]> {
     const sum = (cond: ReturnType<typeof sql>, expr: ReturnType<typeof sql>) =>
       sql<string>`coalesce(sum(case when ${cond} then ${expr} else 0 end), 0)`;
-    const sale = sql`m.type = 'out' and m.unit_price is not null`;
+    // A 'vente' without price (e.g. manual movement) is still a sale, with zero revenue; pre-migration rows (no cost) stay out.
+    const sale = sql`m.type = 'out' and (m.unit_price is not null or (m.reason = 'vente' and m.unit_cost is not null))`;
     const ret = sql`m.type = 'in' and m.reason = 'retour'`;
     const loss = sql`m.type = 'out' and m.unit_price is null and m.reason in ('casse', 'peremption', 'ajustement')`;
     const qty = sql`m.qty`;
-    const rev = sql`m.qty * m.unit_price`;
+    const rev = sql`m.qty * coalesce(m.unit_price, 0)`;
     const cost = sql`m.qty * coalesce(m.unit_cost, 0)`;
     const rows = await this.db.q
       .selectFrom('app.movements as m')

@@ -64,4 +64,23 @@ describe('ReportsService.margins', () => {
     expect(rows.map((r) => r.product.id)).toEqual(['high', 'low', 'neg']);
     expect(total).toMatchObject({ revenue: 115, cogs: 28, margin: 87, marginPct: 75.7 });
   });
+
+  it('negative margin gives a negative percentage', async () => {
+    const { rows } = await margins([agg({ productId: 'a', soldQty: 1, soldRevenue: 90, soldCost: 100 })]);
+    expect(rows[0]).toMatchObject({ margin: -10, marginPct: -11.1 });
+  });
+
+  it('counts a sale without price (revenue 0) via the repository sums', async () => {
+    const { rows } = await margins([agg({ productId: 'a', soldQty: 5, soldRevenue: 0, soldCost: 50 })]);
+    expect(rows[0]).toMatchObject({ qtySold: 5, revenue: 0, cogs: 50, margin: -50, marginPct: null });
+  });
+
+  it('keeps a row whose qty and revenue net to zero but cost does not', async () => {
+    const { rows } = await margins([
+      agg({ productId: 'a', soldQty: 4, soldRevenue: 80, soldCost: 40, returnQty: 4, returnRevenue: 80, returnCost: 36 }),
+      agg({ productId: 'b', lossCost: 5 }),
+      agg({ productId: 'c' }),
+    ]);
+    expect(rows.map((r) => r.product.id).sort()).toEqual(['a', 'b']);
+  });
 });

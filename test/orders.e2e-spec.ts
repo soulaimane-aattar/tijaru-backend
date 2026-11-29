@@ -261,6 +261,7 @@ describe('Marketplace orders — lifecycle (e2e)', () => {
         .where('ref', '=', orderNumber)
         .executeTakeFirst();
       expect(movement).toMatchObject({ type: 'out', reason: 'vente', qty: 150 });
+      expect(Number(movement?.unit_price)).toBe(85); // seller unit price HT of the order line, for margins
     });
 
     it('notifies the buyer of each status change', async () => {

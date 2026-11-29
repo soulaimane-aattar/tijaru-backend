@@ -600,7 +600,7 @@ describe('Stock lots (e2e)', () => {
 
     it('a custom selling price changes the margin of that sale only', async () => {
       await sellViaPos(ctx, rp.id, { qty: 10, priceHt: 12 }); // below cost 14
-      expect(await rowOf(rp.id)).toMatchObject({ qtySold: 90, revenue: 1720, cogs: 1020, margin: 700 });
+      expect(await rowOf(rp.id)).toMatchObject({ qtySold: 90, revenue: 1720, cogs: 1020, margin: 700, marginPct: 40.7 });
     });
 
     it('a customer return reduces revenue and cost', async () => {
@@ -633,6 +633,18 @@ describe('Stock lots (e2e)', () => {
       const row = body.rows.find((r: { product: { id: string } }) => r.product.id === rp.id);
       expect(row).toMatchObject({ margin: before.margin, qtySold: 90, lossQty: 2, lossCost: 28 }); // 2 x 14
       expect(body.total.lossCost).toBeCloseTo(total0 + 28, 2);
+    });
+
+    it('a sale-reason movement without price counts as a sale with zero revenue, never as a loss', async () => {
+      const m = await seedProduct(ctx, { purchase: 10, stock: [{ warehouseId: ctx.warehouseId, qty: 20 }] });
+      await api(app)
+        .post('/api/v1/movements')
+        .set(bearer(ctx.token))
+        .send({ type: 'out', reason: 'vente', productId: m.id, warehouseId: ctx.warehouseId, qty: 5 })
+        .expect(201);
+      expect(await rowOf(m.id)).toMatchObject({
+        qtySold: 5, revenue: 0, cogs: 50, margin: -50, marginPct: null, lossQty: 0, lossCost: 0,
+      });
     });
 
     it('stock value is the sum of what is left in each lot', async () => {

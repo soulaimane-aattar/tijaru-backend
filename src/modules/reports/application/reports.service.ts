@@ -92,7 +92,7 @@ export class ReportsService {
           lossCost: r2(a.lossCost),
         };
       })
-      .filter((r) => r.qtySold !== 0 || r.revenue !== 0 || r.lossQty !== 0)
+      .filter((r) => [r.qtySold, r.revenue, r.cogs, r.lossQty, r.lossCost].some((n) => n !== 0))
       .sort((a, b) => b.margin - a.margin);
     const sumOf = (f: (r: (typeof rows)[number]) => number): number => r2(rows.reduce((s, r) => s + f(r), 0));
     const revenue = sumOf((r) => r.revenue);
