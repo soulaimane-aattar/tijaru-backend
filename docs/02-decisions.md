@@ -2,8 +2,13 @@
 
 > One entry per significant decision. Newest on top. Format: date · decision · why · rejected alternatives.
 
+## D-060 — 2026-11-29 · One sale/loss rule for lots and margins; POS discount prorated
+- **Decision:** lots API and margins use the same rule: sale = `out` AND (`unit_price` NOT NULL OR reason `vente`), revenue `coalesce(unit_price, 0)`; loss = `out` AND `unit_price` NULL AND reason <> `vente`; transfers neither. Margins also need `unit_cost` NOT NULL for sale, loss and return (pre-015 rows out of every bucket). POS: the header discount is a TTC amount (`total = TTC − discount`), so each movement stores `unit_price = priceTtc × total/(total+discount) / (1+vat/100)` (TTC 0 → no proration).
+- **Why:** final review: a priceless `vente` was a sale in margins but a loss in the lots view; a manual `out` with reason `achat` vanished from margins; POS revenue ignored the discount the customer got.
+- **Rejected:** a reason allow-list for losses (new reasons silently vanish), per-line discount (POS has none).
+
 ## D-059 — 2026-11-29 · Deterministic lock order + strict `lot_mismatch` (no self-healing)
-- **Decision:** the ledger sorts lines by (productId, warehouseId) and locks levels in that order (transfers lock source and destination in warehouse-id order). If Σ lots < quantity to take, the post fails with `lot_mismatch` (422); it never invents a lot. `scripts/check-lot-invariant.sql` is the operator check.
+- **Decision:** the ledger sorts lines by (productId, warehouseId) and locks levels in that order (transfers lock source and destination in warehouse-id order). If Σ lots < quantity to take, the post fails with `lot_mismatch` (409 Conflict); it never invents a lot. A transfer post carries exactly one line (`transfer_single_line_only`). `scripts/check-lot-invariant.sql` is the operator check; `scripts/repair-lot-gaps.sql` tops up positive gaps on operator request only.
 - **Why:** opposite-direction concurrent transfers deadlocked (reproduced 18×500 in 10×6 requests on the old code). A silent repair would hide a real data bug and fabricate cost.
 - **Rejected:** auto-create a lot for the gap (hides drift, wrong cost), retry-on-deadlock (does not fix the cause).
 
@@ -12,13 +17,14 @@
 - **Why:** bons default `unit_price` to 0; a received item is rarely free. A genuinely free item is fixed with the lot cost edit (D-054).
 - **Rejected:** zero-cost lot (inflates margin silently).
 
-## D-057 — 2026-11-29 · Purchase-price visibility: lots API needs `products.viewPurchasePrice`; margins stay `reports.view` (OWNER DECISION PENDING)
-- **Decision:** `GET /products/:id/lots` and the lot cost PATCH require `products.viewPurchasePrice` (cashier/stockkeeper/viewer get 403). `GET /reports/margins` stays `reports.view`, consistent with `/reports/value` which already exposes cost-based value to the same holders (viewer has `reports.view`). Mobile hides Marges without `viewPurchasePrice`; web shows it to `reports.view` (asymmetry accepted).
-- **Why:** found in Task 9 review: lots expose unit cost, COGS and gain, which spec §6.2/§7.6 hide elsewhere.
-- **Open:** should margins and `/reports/value` also require `viewPurchasePrice`? Product-owner call.
+## D-057 — 2026-11-29 · Purchase cost needs `products.viewPurchasePrice`: lots API, margins, cost fields in payloads (DECIDED)
+- **Decision:** `GET /products/:id/lots`, the lot cost PATCH and `GET /reports/margins` require `products.viewPurchasePrice` (margins: `reports.view` AND `products.viewPurchasePrice`). For users without it, `StripPurchasePriceInterceptor` drops `purchase`, `avgCost` and `unitCost`/`unit_cost` at any depth of product, movement (`GET/POST /movements`, `POST /products/:id/adjust`) and report payloads (low-stock/out-of-stock/expiring used to return `purchase`). `unitPrice` (selling price) stays. `/reports/value` stays `reports.view`. Web gates the Marges tab, mobile already hides it.
+- **Why:** final review: margins expose COGS and movements exposed `unit_cost` to viewer/cashier; spec §6.2/§7.6 hide purchase prices from them.
+- **Reverses:** the earlier "margins stay `reports.view`" (Task 7 fix round 2). Cost: viewer/reports-only roles lose margins; the owner can grant the capability per role or user.
+- **Rejected:** per-field masking inside margins (half a report), leaving movements unstripped.
 
 ## D-056 — 2026-11-29 · Losses reported apart from sales margin; priceless `vente` counts as zero-revenue sale
-- **Decision:** margins = sales (`vente`) revenue minus consumed-lot cost; casse / péremption / ajustement outs are summed as losses at lot cost, separate from margin. A `vente` movement with `unit_price` NULL but `unit_cost` known is a sale with zero revenue so cost never vanishes; movements with `unit_cost` NULL (pre-migration) are excluded. Transfers are excluded from sold/lost. Marketplace ship now stores `unit_price` (seller HT price).
+- **Decision:** margins = sales (`vente`) revenue minus consumed-lot cost; casse / péremption / ajustement outs are summed as losses at lot cost, separate from margin (widened by D-060: any priceless non-`vente` out is a loss). A `vente` movement with `unit_price` NULL but `unit_cost` known is a sale with zero revenue so cost never vanishes; movements with `unit_cost` NULL (pre-migration) are excluded. Transfers are excluded from sold/lost. Marketplace ship now stores `unit_price` (seller HT price).
 - **Why:** mixing shrinkage into margin hides which products lose money to waste and which to pricing.
 - **Rejected:** losses inside margin, dropping priceless sales (cost disappears from every report).
 
