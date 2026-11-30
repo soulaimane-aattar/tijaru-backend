@@ -11,6 +11,10 @@ export type CreateCustomerData = {
   phone?: string | undefined;
   city?: string | undefined;
   ice?: string | undefined;
+  ifNum?: string | null | undefined;
+  address?: string | null | undefined;
+  email?: string | null | undefined;
+  country?: string | undefined;
   creditLimit?: number | null | undefined;
   categoryId?: string | null | undefined;
 };
