@@ -23,5 +23,6 @@ import { KyselyAdminSessionsRepository } from './infrastructure/kysely-admin-ses
     { provide: AdminRolesRepository, useClass: KyselyAdminRolesRepository },
     { provide: AdminSessionsRepository, useClass: KyselyAdminSessionsRepository },
   ],
+  exports: [BusinessSettingsService],
 })
 export class AdminModule {}

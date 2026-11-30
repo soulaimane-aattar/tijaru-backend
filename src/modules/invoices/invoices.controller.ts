@@ -22,6 +22,8 @@ import { InvoicesService } from './application/invoices.service';
 import {
   type CreateInvoiceInput,
   CreateInvoiceSchema,
+  type CreditNoteInput,
+  CreditNoteSchema,
   type InvoiceStatus,
   InvoiceStatusSchema,
   type ListInvoicesQuery,
@@ -77,6 +79,23 @@ export class InvoicesController {
     @CurrentUser() user: AuthUser,
   ): Promise<unknown> {
     return this.svc.update(this.bid(), id, body, user);
+  }
+
+  @Post(':id/issue')
+  @RequireCap('billing.manage')
+  @HttpCode(200)
+  issue(@Param('id') id: string, @CurrentUser() user: AuthUser): Promise<unknown> {
+    return this.svc.issue(this.bid(), id, user);
+  }
+
+  @Post(':id/credit-note')
+  @RequireCap('billing.manage')
+  creditNote(
+    @Param('id') id: string,
+    @Body(new ZodValidationPipe(CreditNoteSchema)) body: CreditNoteInput,
+    @CurrentUser() user: AuthUser,
+  ): Promise<unknown> {
+    return this.svc.createCreditNote(this.bid(), id, body, user);
   }
 
   @Post(':id/payments')

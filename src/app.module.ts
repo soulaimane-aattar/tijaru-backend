@@ -26,6 +26,7 @@ import { BugReportsModule } from './modules/bug-reports/bug-reports.module';
 import { CategoriesModule } from './modules/categories/categories.module';
 import { CustomersModule } from './modules/customers/customers.module';
 import { DeliveryNotesModule } from './modules/delivery-notes/delivery-notes.module';
+import { EInvoiceModule } from './modules/einvoice/einvoice.module';
 import { EstimatesModule } from './modules/estimates/estimates.module';
 import { ExpenseCategoriesModule } from './modules/expense-categories/expense-categories.module';
 import { ExpensesModule } from './modules/expenses/expenses.module';
@@ -42,8 +43,8 @@ import { PosModule } from './modules/pos/pos.module';
 import { ProductsModule } from './modules/products/products.module';
 import { PurchaseOrdersModule } from './modules/purchase-orders/po.module';
 import { ReportsModule } from './modules/reports/reports.module';
-import { StockLedgerModule } from './modules/stock-ledger/stock-ledger.module';
 import { StockLotsModule } from './modules/stock-lots/stock-lots.module';
+import { StockLedgerModule } from './modules/stock-ledger/stock-ledger.module';
 import { SuppliersModule } from './modules/suppliers/suppliers.module';
 import { UsersModule } from './modules/users/users.module';
 import { WarehousesModule } from './modules/warehouses/warehouses.module';
@@ -68,12 +69,13 @@ import { WarehousesModule } from './modules/warehouses/warehouses.module';
     PurchaseOrdersModule,
     InventoryModule,
     InvoicesModule,
+    EInvoiceModule,
     EstimatesModule,
     DeliveryNotesModule,
     ReportsModule,
+    StockLotsModule,
     ActivityModule,
     NotificationsModule,
-    StockLotsModule,
     ExpensesModule,
     ExpenseCategoriesModule,
     HealthModule,

@@ -32,9 +32,7 @@ export const CreateInvoiceSchema = z.object({
 });
 export type CreateInvoiceInput = z.infer<typeof CreateInvoiceSchema>;
 
-export const UpdateInvoiceSchema = CreateInvoiceSchema.partial().extend({
-  status: InvoiceStatusSchema.optional(),
-});
+export const UpdateInvoiceSchema = CreateInvoiceSchema.omit({ status: true }).partial();
 export type UpdateInvoiceInput = z.infer<typeof UpdateInvoiceSchema>;
 
 export const RecordPaymentSchema = z.object({
@@ -50,3 +48,9 @@ export const ListInvoicesQuerySchema = z.object({
   pageSize: z.coerce.number().int().min(1).max(100).default(25),
 });
 export type ListInvoicesQuery = z.infer<typeof ListInvoicesQuerySchema>;
+
+export const CreditNoteSchema = z.object({
+  reason: z.string().trim().min(1).max(300),
+  lines: z.array(InvoiceLineInputSchema).min(1).optional(),
+});
+export type CreditNoteInput = z.infer<typeof CreditNoteSchema>;

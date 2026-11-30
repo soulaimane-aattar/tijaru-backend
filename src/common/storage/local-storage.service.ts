@@ -8,7 +8,7 @@ import { ENV_TOKEN } from '../../config/config.module';
 import type { Env } from '../../config/env';
 
 export type ImageExt = 'jpg' | 'png' | 'webp';
-export type FileExt = ImageExt | 'pdf';
+export type FileExt = ImageExt | 'pdf' | 'xml';
 
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
