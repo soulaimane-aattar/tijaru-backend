@@ -57,3 +57,21 @@ describe('Customer schemas categoryId', () => {
     expect(UpdateCustomerSchema.parse({ categoryId: null })).toEqual({ categoryId: null });
   });
 });
+
+describe('Customer fiscal fields (e-invoicing)', () => {
+  it('accepts IF 7-8 digits, email, country (uppercased); rejects malformed', () => {
+    expect(CreateCustomerSchema.parse({ name: 'A', ifNum: '12345678', email: 'a@b.ma', country: 'ma' })).toMatchObject({ ifNum: '12345678', country: 'MA' });
+    for (const bad of [{ ifNum: '123' }, { ifNum: 'abcdefgh' }, { email: 'nope' }, { country: 'MAR' }, { country: '1A' }]) {
+      expect(CreateCustomerSchema.safeParse({ name: 'A', ...bad }).success).toBe(false);
+    }
+  });
+  it('old payloads without the new fields still validate', () => {
+    expect(CreateCustomerSchema.safeParse({ name: 'A', city: 'Rabat', ice: '001234567000089' }).success).toBe(true);
+  });
+});
+
+describe('Customer fiscal fields can be cleared with null', () => {
+  it('update accepts null for ifNum / address / email', () => {
+    expect(UpdateCustomerSchema.parse({ ifNum: null, address: null, email: null })).toEqual({ ifNum: null, address: null, email: null });
+  });
+});
