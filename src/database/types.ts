@@ -265,14 +265,18 @@ export interface AppCustomerCategories {
 }
 
 export interface AppCustomers {
+  address: string | null;
   business_id: string;
   buyer_business_id: string | null;
   category_id: string | null;
   city: string | null;
   createdAt: Generated<Timestamp>;
+  country: Generated<string>;
   credit_limit: Numeric | null;
+  email: string | null;
   ice: string | null;
   id: string;
+  if_num: string | null;
   name: string;
   phone: string | null;
   price_group_id: string | null;
@@ -441,22 +445,69 @@ export interface AppInvoiceLines {
 
 export interface AppInvoices {
   business_id: string;
+  buyer_snapshot: Json | null;
   createdAt: Generated<Timestamp>;
+  credit_of_id: string | null;
+  credit_reason: string | null;
+  currency: Generated<string>;
   customer_id: string;
   date: Generated<Timestamp>;
   discount: Generated<Numeric>;
   due_date: Timestamp;
   ht: Numeric;
   id: string;
+  issued_at: Timestamp | null;
   issued_by_id: string;
+  kind: Generated<string>;
   notes: string | null;
   number: string;
   paid: Generated<Numeric>;
+  prev_hash: string | null;
+  seal_hash: string | null;
+  seller_snapshot: Json | null;
   status: Generated<AppInvoicestatus>;
   terms: string | null;
   total: Numeric;
   tva: Numeric;
   updatedAt: Timestamp;
+}
+
+export interface AppInvoiceCounters {
+  business_id: string;
+  kind: string;
+  last_hash: string | null;
+  last_seq: number;
+  year: number;
+}
+
+export interface AppEinvoiceDocuments {
+  business_id: string;
+  createdAt: Generated<Timestamp>;
+  error: string | null;
+  format: string;
+  id: string;
+  invoice_id: string;
+  platform_ref: string | null;
+  sha256: string;
+  status: Generated<string>;
+  storage_path: string;
+  updatedAt: Generated<Timestamp>;
+}
+
+export interface AppInvoiceTemplates {
+  bank_name: string | null;
+  business_id: string;
+  colors: Generated<Json>;
+  credit_prefix: Generated<string>;
+  font: Generated<string>;
+  footer_text: string | null;
+  invoice_prefix: Generated<string>;
+  language: Generated<string>;
+  preset: Generated<string>;
+  rib: string | null;
+  show: Generated<Json>;
+  signature_path: string | null;
+  updatedAt: Generated<Timestamp>;
 }
 
 export interface AppListings {
@@ -1009,7 +1060,10 @@ export interface DB {
   "app.expenses": AppExpenses;
   "app.inventory_count_lines": AppInventoryCountLines;
   "app.inventory_counts": AppInventoryCounts;
+  "app.einvoice_documents": AppEinvoiceDocuments;
+  "app.invoice_counters": AppInvoiceCounters;
   "app.invoice_lines": AppInvoiceLines;
+  "app.invoice_templates": AppInvoiceTemplates;
   "app.invoices": AppInvoices;
   "app.listing_tiers": AppListingTiers;
   "app.listings": AppListings;
