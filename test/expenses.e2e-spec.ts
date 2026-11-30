@@ -72,6 +72,7 @@ describe('Expenses (e2e)', () => {
     app.enableVersioning({ type: VersioningType.URI, defaultVersion: '1' });
     app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
     await app.init();
+    await app.listen(0, '127.0.0.1'); // one stable listener per suite (see helpers/test-app.ts)
 
     ownerToken = (await login(app, 'owner')).accessToken;
     cashierToken = (await login(app, 'cashier')).accessToken;
