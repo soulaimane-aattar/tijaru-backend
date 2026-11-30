@@ -26,6 +26,7 @@ cp .env.prod.example .env.prod
 # edit: strong POSTGRES_PASSWORD, matching DATABASE_URL, CORS_ORIGINS (Pages origin),
 #       admin creds, JWT secrets:  openssl rand -hex 32   (one per secret)
 
+# set PACKAGES_TOKEN=<GitHub PAT with read:packages> in .env.prod (build-time only: installs the private @euras-tech/einvoice)
 make deploy        # = docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
 ```
 

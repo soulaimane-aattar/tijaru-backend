@@ -30,11 +30,18 @@ services:
     # network. The API talks to it over the compose network as http://ocr:8000.
 
   backend:
-    build: .
+    build:
+      context: .
+      args:
+        # read:packages token for the private @euras-tech scope: PACKAGES_TOKEN from .env
+        # (compose reads .env for interpolation), or NPM_TOKEN from the shell.
+        NPM_TOKEN: ${PACKAGES_TOKEN:-${NPM_TOKEN:-}}
     container_name: stock-backend
     restart: unless-stopped
     env_file: .env
     environment:
+      # Build-time only: .env is loaded as env_file, so blank the token for the RUNNING container.
+      PACKAGES_TOKEN: ''
       # Override .env: reach postgres over compose network, not localhost.
       DATABASE_URL: postgresql://stock:stock@postgres:5432/stock?schema=public
       NODE_ENV: production

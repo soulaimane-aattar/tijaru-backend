@@ -11,7 +11,7 @@ PG_USER ?= stock
 PG_DB   ?= stock
 
 .DEFAULT_GOAL := help
-.PHONY: help up down logs ps seed dev-migrate \
+.PHONY: help up down logs ps seed dev-migrate install \
         deploy prod-build prod-up prod-down prod-restart prod-logs prod-ps \
         prod-migrate prod-db-up prod-db-verify prod-db-status \
         prod-psql prod-backup prod-config check-env-prod prod-db-adopt \
@@ -24,6 +24,13 @@ help: ## List targets
 	  | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
 
 # ─── dev ───────────────────────────────────────────────────────────────────
+install: ## npm ci with PACKAGES_TOKEN read from .env (private @euras-tech/einvoice)
+	@T=$$(grep -E '^PACKAGES_TOKEN=' .env 2>/dev/null | head -1 | cut -d= -f2- | sed -E 's/[[:space:]]+#.*$$//' | tr -d '\r"'"'"' '); \
+	if [ -z "$$T" ]; then echo "PACKAGES_TOKEN is empty in .env (classic PAT with read:packages)"; exit 1; fi; \
+	C=$$(mktemp); chmod 600 "$$C"; trap 'rm -f "$$C"' EXIT; \
+	printf '//npm.pkg.github.com/:_authToken=%s\n' "$$T" > "$$C"; \
+	npm ci --userconfig="$$C"
+
 up: ## Start dev stack (api :3002, postgres :5433)
 	$(DEV) up -d --build
 
@@ -133,8 +140,8 @@ prod-logs: check-env-prod ## Tail prod backend logs
 prod-ps: check-env-prod ## Prod stack status
 	$(PROD) ps
 
-prod-config: check-env-prod ## Render the resolved prod compose config
-	$(PROD) config
+prod-config: check-env-prod ## Render the resolved prod compose config (build token masked)
+	$(PROD) config | sed -E 's/(NPM_TOKEN: ).*/\1***/'
 
 PROD_NETWORK ?= tijaru-backend_internal
 PROD_PG      ?= $(PROD) exec -T postgres
