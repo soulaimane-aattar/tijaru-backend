@@ -213,6 +213,7 @@ export interface AppBugReports {
 export interface AppBusinesses {
   address: string | null;
   bons_affect_stock: Generated<boolean>;
+  bons_allow_date: Generated<boolean>;
   city: string | null;
   cnss: string | null;
   created_by: string | null;
@@ -226,7 +227,6 @@ export interface AppBusinesses {
   max_products: Generated<number>;
   max_users: Generated<number>;
   max_warehouses: Generated<number>;
-  bons_allow_date: Generated<boolean>;
   multi_warehouse: Generated<boolean>;
   name: string;
   patente: string | null;
@@ -270,8 +270,8 @@ export interface AppCustomers {
   buyer_business_id: string | null;
   category_id: string | null;
   city: string | null;
-  createdAt: Generated<Timestamp>;
   country: Generated<string>;
+  createdAt: Generated<Timestamp>;
   credit_limit: Numeric | null;
   email: string | null;
   ice: string | null;
@@ -338,6 +338,20 @@ export interface AppDocumentAudits {
   id: string;
   user_id: string;
   user_name: string;
+}
+
+export interface AppEinvoiceDocuments {
+  business_id: string;
+  createdAt: Generated<Timestamp>;
+  error: string | null;
+  format: string;
+  id: string;
+  invoice_id: string;
+  platform_ref: string | null;
+  sha256: string;
+  status: Generated<string>;
+  storage_path: string;
+  updatedAt: Generated<Timestamp>;
 }
 
 export interface AppEstimateLines {
@@ -431,6 +445,14 @@ export interface AppInventoryCounts {
   warehouseId: string;
 }
 
+export interface AppInvoiceCounters {
+  business_id: string;
+  kind: string;
+  last_hash: string | null;
+  last_seq: number;
+  year: number;
+}
+
 export interface AppInvoiceLines {
   business_id: string;
   discount: Generated<Numeric>;
@@ -470,28 +492,6 @@ export interface AppInvoices {
   total: Numeric;
   tva: Numeric;
   updatedAt: Timestamp;
-}
-
-export interface AppInvoiceCounters {
-  business_id: string;
-  kind: string;
-  last_hash: string | null;
-  last_seq: number;
-  year: number;
-}
-
-export interface AppEinvoiceDocuments {
-  business_id: string;
-  createdAt: Generated<Timestamp>;
-  error: string | null;
-  format: string;
-  id: string;
-  invoice_id: string;
-  platform_ref: string | null;
-  sha256: string;
-  status: Generated<string>;
-  storage_path: string;
-  updatedAt: Generated<Timestamp>;
 }
 
 export interface AppInvoiceTemplates {
@@ -534,6 +534,15 @@ export interface AppListingTiers {
   unit_price: Numeric;
 }
 
+export interface AppLotConsumptions {
+  business_id: string;
+  id: string;
+  lot_id: string;
+  movement_id: string;
+  qty: number;
+  unit_cost: Numeric;
+}
+
 export interface AppMovements {
   batch: string | null;
   business_id: string;
@@ -547,6 +556,8 @@ export interface AppMovements {
   ref: string | null;
   toWarehouseId: string | null;
   type: AppMovementtype;
+  unit_cost: Numeric | null;
+  unit_price: Numeric | null;
   userId: string;
   warehouseId: string;
 }
@@ -719,6 +730,22 @@ export interface AppStockLevels {
   reservedQty: Generated<number>;
   updatedAt: Timestamp;
   warehouseId: string;
+}
+
+export interface AppStockLots {
+  batch: string | null;
+  business_id: string;
+  created_at: Generated<Timestamp>;
+  expiry: Timestamp | null;
+  id: string;
+  origin: string;
+  product_id: string;
+  qty_received: number;
+  qty_remaining: number;
+  received_at: Timestamp;
+  source_movement_id: string | null;
+  unit_cost: Numeric;
+  warehouse_id: string;
 }
 
 export interface AppSuppliers {
@@ -1053,6 +1080,7 @@ export interface DB {
   "app.delivery_note_payments": AppDeliveryNotePayments;
   "app.delivery_notes": AppDeliveryNotes;
   "app.document_audits": AppDocumentAudits;
+  "app.einvoice_documents": AppEinvoiceDocuments;
   "app.estimate_lines": AppEstimateLines;
   "app.estimates": AppEstimates;
   "app.expense_category_defs": AppExpenseCategoryDefs;
@@ -1060,13 +1088,13 @@ export interface DB {
   "app.expenses": AppExpenses;
   "app.inventory_count_lines": AppInventoryCountLines;
   "app.inventory_counts": AppInventoryCounts;
-  "app.einvoice_documents": AppEinvoiceDocuments;
   "app.invoice_counters": AppInvoiceCounters;
   "app.invoice_lines": AppInvoiceLines;
   "app.invoice_templates": AppInvoiceTemplates;
   "app.invoices": AppInvoices;
   "app.listing_tiers": AppListingTiers;
   "app.listings": AppListings;
+  "app.lot_consumptions": AppLotConsumptions;
   "app.movements": AppMovements;
   "app.notifications": AppNotifications;
   "app.order_lines": AppOrderLines;
@@ -1080,6 +1108,7 @@ export interface DB {
   "app.purchase_order_lines": AppPurchaseOrderLines;
   "app.purchase_orders": AppPurchaseOrders;
   "app.stock_levels": AppStockLevels;
+  "app.stock_lots": AppStockLots;
   "app.suppliers": AppSuppliers;
   "app.tap_funky": AppTapFunky;
   "app.warehouses": AppWarehouses;

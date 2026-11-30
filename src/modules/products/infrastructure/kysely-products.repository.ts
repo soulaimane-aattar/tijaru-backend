@@ -267,37 +267,19 @@ export class KyselyProductsRepository extends ProductsRepository {
     return (await q.executeTakeFirst()) !== undefined;
   }
 
+  /** Product row only: opening stock goes through the ledger (lots), never straight into stock_levels. */
   async create(data: CreateProductData): Promise<unknown> {
-    const { stock, ...rest } = data;
-    const businessId = this.db.businessId;
-    const id = await this.db.tx(async (q) => {
-      const p = await q
-        .insertInto('app.products')
-        .values({
-          ...toCols(rest),
-          id: newId(),
-          business_id: businessId,
-          updatedAt: new Date(),
-        } as never)
-        .returning('id')
-        .executeTakeFirstOrThrow();
-      if (stock.length > 0) {
-        await q
-          .insertInto('app.stock_levels')
-          .values(
-            stock.map((s) => ({
-              productId: p.id,
-              warehouseId: s.warehouseId,
-              businessId,
-              qty: s.qty,
-              updatedAt: new Date(),
-            })),
-          )
-          .execute();
-      }
-      return p.id;
-    });
-    return this.withStockLevels(id);
+    const p = await this.db.q
+      .insertInto('app.products')
+      .values({
+        ...toCols(data),
+        id: newId(),
+        business_id: this.db.businessId,
+        updatedAt: new Date(),
+      } as never)
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    return this.withStockLevels(p.id);
   }
 
   /** Product row + raw stockLevels (what Prisma's `include: { stockLevels: true }` returned). */

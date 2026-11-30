@@ -116,6 +116,8 @@ export interface DeliveryUpdateData {
 }
 
 export abstract class DeliveryNotesRepository {
+  /** Weighted unit_cost of the `vente` movements booked under `bonNumber` for the product; null when none/unknown. */
+  abstract findSaleUnitCost(bonNumber: string, productId: string): Promise<number | null>;
   abstract findLastNumber(businessId: string, prefix: string): Promise<string | null>;
   abstract create(data: DeliveryCreateData): Promise<DeliveryDetail>;
   abstract update(id: string, data: DeliveryUpdateData): Promise<DeliveryDetail>;

@@ -335,6 +335,7 @@ export class KyselyOrdersRepository extends OrdersRepository {
             productId: l.productId,
             warehouseId: warehouse.id,
             delta: -l.qty,
+            unitPrice: l.unitPrice,
           })),
         });
       }

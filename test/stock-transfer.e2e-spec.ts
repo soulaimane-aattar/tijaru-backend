@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
 import type { INestApplication } from '@nestjs/common';
 
 import { closeTestDb, testDb } from './helpers/db';
+import { topUpOpeningLots } from './helpers/stock-lots';
 import { api, bearer, bootTestApp, login, seedFresh } from './helpers/test-app';
 
 /**
@@ -35,6 +36,7 @@ describe('Stock transfer — multistock (e2e)', () => {
       .values({ productId, warehouseId: whId, businessId, qty, updatedAt: new Date() })
       .onConflict((oc) => oc.columns(['productId', 'warehouseId']).doUpdateSet({ qty }))
       .execute();
+    await topUpOpeningLots();
   };
 
   const transfer = (

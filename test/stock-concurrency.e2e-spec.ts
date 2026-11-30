@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
 import type { INestApplication } from '@nestjs/common';
 
 import { closeTestDb, testDb } from './helpers/db';
+import { topUpOpeningLots } from './helpers/stock-lots';
 import { api, bearer, bootTestApp, login, seedFresh } from './helpers/test-app';
 
 describe('Stock concurrency (e2e)', () => {
@@ -46,6 +47,7 @@ describe('Stock concurrency (e2e)', () => {
       .values({ productId, warehouseId, businessId, qty: 8, updatedAt: new Date() })
       .onConflict((oc) => oc.columns(['productId', 'warehouseId']).doUpdateSet({ qty: 8 }))
       .execute();
+    await topUpOpeningLots();
     expect(await stockAt(productId, warehouseId)).toBe(8);
 
     const fireOut = () =>

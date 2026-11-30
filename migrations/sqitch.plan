@@ -16,3 +16,4 @@
 013-einvoice 2026-11-29T00:00:00Z soulaimane <soulaimane.aattar@gmail.com> # Invoice sealing, gapless counters, credit notes, einvoice_documents, customer fiscal fields
 014-invoice-templates 2026-11-29T00:01:00Z soulaimane <soulaimane.aattar@gmail.com> # Per-business invoice PDF template (preset, colours, footer, bank, signature)
 015-invoice-prefixes 2026-11-29T00:02:00Z soulaimane <soulaimane.aattar@gmail.com> # Configurable invoice / credit note number prefixes (invoice_templates)
+015-stock-lots 2026-11-29T00:03:00Z soulaimane <soulaimane.aattar@gmail.com> # FIFO stock lots + lot_consumptions, movements.unit_cost/unit_price, opening-lot backfill

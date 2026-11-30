@@ -2,6 +2,48 @@
 
 > One entry per significant decision. Newest on top. Format: date · decision · why · rejected alternatives.
 
+## D-060 — 2026-11-29 · One sale/loss rule for lots and margins; POS discount prorated
+- **Decision:** lots API and margins use the same rule: sale = `out` AND (`unit_price` NOT NULL OR reason `vente`), revenue `coalesce(unit_price, 0)`; loss = `out` AND `unit_price` NULL AND reason <> `vente`; transfers neither. Margins also need `unit_cost` NOT NULL for sale, loss and return (pre-015 rows out of every bucket). POS: the header discount is a TTC amount (`total = TTC − discount`), so each movement stores `unit_price = priceTtc × total/(total+discount) / (1+vat/100)` (TTC 0 → no proration).
+- **Why:** final review: a priceless `vente` was a sale in margins but a loss in the lots view; a manual `out` with reason `achat` vanished from margins; POS revenue ignored the discount the customer got.
+- **Rejected:** a reason allow-list for losses (new reasons silently vanish), per-line discount (POS has none).
+
+## D-059 — 2026-11-29 · Deterministic lock order + strict `lot_mismatch` (no self-healing)
+- **Decision:** the ledger sorts lines by (productId, warehouseId) and locks levels in that order (transfers lock source and destination in warehouse-id order). If Σ lots < quantity to take, the post fails with `lot_mismatch` (409 Conflict); it never invents a lot. A transfer post carries exactly one line (`transfer_single_line_only`). `scripts/check-lot-invariant.sql` is the operator check; `scripts/repair-lot-gaps.sql` tops up positive gaps on operator request only.
+- **Why:** opposite-direction concurrent transfers deadlocked (reproduced 18×500 in 10×6 requests on the old code). A silent repair would hide a real data bug and fabricate cost.
+- **Rejected:** auto-create a lot for the gap (hides drift, wrong cost), retry-on-deadlock (does not fix the cause).
+
+## D-058 — 2026-11-29 · Reception bon `unit_price` 0 means "not entered"
+- **Decision:** an `in_` bon line with price <= 0 passes no unit cost; the ledger costs the lot from the average cost, then `products.purchase`. Out/return bons pass the price as selling price (price 0 = zero revenue, cost still recorded).
+- **Why:** bons default `unit_price` to 0; a received item is rarely free. A genuinely free item is fixed with the lot cost edit (D-054).
+- **Rejected:** zero-cost lot (inflates margin silently).
+
+## D-057 — 2026-11-29 · Purchase cost needs `products.viewPurchasePrice`: lots API, margins, cost fields in payloads (DECIDED)
+- **Decision:** `GET /products/:id/lots`, the lot cost PATCH and `GET /reports/margins` require `products.viewPurchasePrice` (margins: `reports.view` AND `products.viewPurchasePrice`). For users without it, `StripPurchasePriceInterceptor` drops `purchase`, `avgCost` and `unitCost`/`unit_cost` at any depth of product, movement (`GET/POST /movements`, `POST /products/:id/adjust`) and report payloads (low-stock/out-of-stock/expiring used to return `purchase`). `unitPrice` (selling price) stays. `/reports/value` stays `reports.view`. Web gates the Marges tab, mobile already hides it.
+- **Why:** final review: margins expose COGS and movements exposed `unit_cost` to viewer/cashier; spec §6.2/§7.6 hide purchase prices from them.
+- **Reverses:** the earlier "margins stay `reports.view`" (Task 7 fix round 2). Cost: viewer/reports-only roles lose margins; the owner can grant the capability per role or user.
+- **Rejected:** per-field masking inside margins (half a report), leaving movements unstripped.
+
+## D-056 — 2026-11-29 · Losses reported apart from sales margin; priceless `vente` counts as zero-revenue sale
+- **Decision:** margins = sales (`vente`) revenue minus consumed-lot cost; casse / péremption / ajustement outs are summed as losses at lot cost, separate from margin (widened by D-060: any priceless non-`vente` out is a loss). A `vente` movement with `unit_price` NULL but `unit_cost` known is a sale with zero revenue so cost never vanishes; movements with `unit_cost` NULL (pre-migration) are excluded. Transfers are excluded from sold/lost. Marketplace ship now stores `unit_price` (seller HT price).
+- **Why:** mixing shrinkage into margin hides which products lose money to waste and which to pricing.
+- **Rejected:** losses inside margin, dropping priceless sales (cost disappears from every report).
+
+## D-055 — 2026-11-29 · Returns open a new lot at the original sale's cost
+- **Decision:** a `retour` increase opens a lot (`origin='return'`) costed at the original sale's consumption cost (looked up by ref; fallback avg cost for pre-lot sales with no snapshot). It does not re-open the consumed lots.
+- **Why:** keeps consumption snapshots immutable and margins of the original sale intact; stock re-enters at what it cost.
+- **Rejected:** restoring qty on the original lots (rewrites history, breaks FIFO order), cost 0.
+
+## D-054 — 2026-11-29 · Editing a lot's cost changes future sales only
+- **Decision:** the lot cost PATCH updates `stock_lots.unit_cost` (and refreshes `avgCost`); `lot_consumptions.unit_cost` and `movements.unit_cost` snapshots are never rewritten. Past margins stay as reported.
+- **Why:** reports must be reproducible; an edit is a correction going forward, logged in activity.
+- **Rejected:** recompute past consumptions (changes closed-period margins silently).
+
+## D-053a — 2026-11-29 · Stock lot model: `stock_lots` + `lot_consumptions`, FIFO, written only by `StockLedgerService`
+- **Decision:** one lot per stock increase (origin purchase/opening/adjustment/return/transfer, cost, received_at, batch, expiry); every decrease consumes oldest lots first (`received_at, id`) and snapshots (lot, qty, unit_cost) in `lot_consumptions` plus `movements.unit_cost/unit_price`. Invariant: Σ `qty_remaining` = `stock_levels.qty` per business/product/warehouse (round 3). Transfers move lots with their cost and age. Extends D-017 (ledger sole writer) and replaces the D-018 average-cost formula with a lot-derived average. Migration 015 backfills one opening lot per positive level.
+- **Prior art (migration header cited them from memory during implementation; opened and confirmed 2026-11-29 with a web fetch):** Odoo `addons/stock_account/models/stock_valuation_layer.py` — model `stock.valuation.layer` with `remaining_qty`, `unit_cost`, `stock_move_id`; ERPNext `erpnext/stock/valuation.py` — `FIFOValuation(BinWiseValuation)`, queue of `[qty, rate]` bins, `remove_stock` consumes from index 0 first. Not confirmed: Odoo's `_run_fifo` by name (that file was not read).
+- **Rejected:** weighted average only (no per-sale margin), recomputing FIFO from movements at report time (O(history), cannot edit a cost), a separate table per origin.
+- **Numbering:** this log already used D-025..D-053 (bon printing, marketplace, e-invoice), so the plan's D-025..D-031 are logged as D-053a, D-054..D-059 (plan D-025=D-053a, D-026=D-054, D-027=D-055, D-028=D-056, D-029=D-057, D-030=D-058, D-031=D-059). D-053 (invoice prefixes) belongs to the e-invoice work.
+
 ## D-061 — 2026-11-29 · Postgres is the single timezone authority for numbering; walk-in buyers get a country-only address
 - **Decision:** series year, chronological-order check and the printed issue day (`issuedDay`) are all computed by Postgres (`issued_at AT TIME ZONE 'Africa/Casablanca'`, one conversion). Reason found in testing: Node's ICU and the project's Postgres image (tzdata 2026c) disagree about Casablanca's December offset, so two sources would put the same instant in different days/years near midnight. Node `localDay` remains only for drafts and user-entered dates. EN 16931 needs only a buyer country (BT-55), so a buyer without address/city gets `{country}` (`@euras-tech/einvoice@0.1.1`); the SELLER still needs an address (BR-08). Credit-note custom lines must match the invoice's lines (product, price, VAT; same-product lines are pooled) and are capped CUMULATIVELY across credit notes, re-checked under the original's row lock at issue (`creditLineViolation`). Backfill seals at min(date, now) and reads naive timestamps as UTC.
 - **Rejected:** keeping Node for year/day (disagrees with DB), fixed UTC+1 offset (Ramadan), blocking walk-in customers.

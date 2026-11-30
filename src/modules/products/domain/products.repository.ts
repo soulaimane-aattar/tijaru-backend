@@ -38,11 +38,6 @@ export interface ProductSearchCriteria {
   order: 'asc' | 'desc';
 }
 
-export interface StockLevelInput {
-  warehouseId: string;
-  qty: number;
-}
-
 export interface CreateProductData {
   name: string;
   nameFr?: string | undefined;
@@ -61,11 +56,10 @@ export interface CreateProductData {
   maxStock: number;
   notes?: string | undefined;
   tone: string;
-  stock: StockLevelInput[];
 }
 
 export type UpdateProductData = {
-  [K in keyof Omit<CreateProductData, 'stock'>]?: CreateProductData[K] | undefined;
+  [K in keyof CreateProductData]?: CreateProductData[K] | undefined;
 };
 
 export abstract class ProductsRepository {

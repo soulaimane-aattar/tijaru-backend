@@ -111,7 +111,9 @@ export class ProductsService {
     }
 
     return this.db.tx(async () => {
-      const created = (await this.products.create({ ...input, stock: [] })) as { id: string };
+      const { stock: _opening, ...fields } = input;
+      void _opening;
+      const created = (await this.products.create(fields)) as { id: string };
       if (opening.size === 0) return created;
       await this.ledger.post({
         businessId: user.businessId,
