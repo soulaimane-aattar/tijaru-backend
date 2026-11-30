@@ -10,7 +10,12 @@ RUN apt-get update \
   && rm -rf /var/lib/apt/lists/*
 
 COPY package.json package-lock.json ./
-RUN npm ci
+# @euras-tech/einvoice comes from GitHub Packages (private): the token exists only in this builder stage
+# (the final stage copies node_modules/dist only), and the .npmrc holding it is deleted right after install.
+ARG NPM_TOKEN
+COPY .npmrc ./.npmrc
+RUN if [ -z "$NPM_TOKEN" ]; then echo "ERROR: no GitHub token for the private @euras-tech/einvoice package. Set PACKAGES_TOKEN (read:packages) in .env / .env.prod." >&2; exit 1; fi \
+ && echo "//npm.pkg.github.com/:_authToken=${NPM_TOKEN}" >> .npmrc && npm ci; rc=$?; sed -i '/_authToken/d' .npmrc; exit $rc
 
 COPY . .
 RUN npm run build
