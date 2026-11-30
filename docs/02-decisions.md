@@ -2,6 +2,36 @@
 
 > One entry per significant decision. Newest on top. Format: date · decision · why · rejected alternatives.
 
+## D-061 — 2026-11-29 · Postgres is the single timezone authority for numbering; walk-in buyers get a country-only address
+- **Decision:** series year, chronological-order check and the printed issue day (`issuedDay`) are all computed by Postgres (`issued_at AT TIME ZONE 'Africa/Casablanca'`, one conversion). Reason found in testing: Node's ICU and the project's Postgres image (tzdata 2026c) disagree about Casablanca's December offset, so two sources would put the same instant in different days/years near midnight. Node `localDay` remains only for drafts and user-entered dates. EN 16931 needs only a buyer country (BT-55), so a buyer without address/city gets `{country}` (`@euras-tech/einvoice@0.1.1`); the SELLER still needs an address (BR-08). Credit-note custom lines must match the invoice's lines (product, price, VAT; same-product lines are pooled) and are capped CUMULATIVELY across credit notes, re-checked under the original's row lock at issue (`creditLineViolation`). Backfill seals at min(date, now) and reads naive timestamps as UTC.
+- **Rejected:** keeping Node for year/day (disagrees with DB), fixed UTC+1 offset (Ramadan), blocking walk-in customers.
+
+## D-053 — 2026-11-29 · Invoice / credit-note number prefixes are template settings
+- **Decision:** `invoice_templates.invoice_prefix` / `credit_prefix` (migration 015, default `FA` / `AV`, `^[A-Z0-9]{1,8}$`, uppercased by the API), edited on the template page. Number = `<prefix>-<year>-<seq>`; the counter is keyed by kind+year, **not** by prefix, so changing the prefix continues the sequence (no gap, no restart, no duplicate). Counter seed and the chronological-date check look at kind+year (any prefix). Applies to invoices issued after the change; issued numbers never change.
+- **Rejected:** counter per prefix (restart at 1 each rename, looks like gaps/duplicates to an auditor), free-form format strings (injection into filenames/URLs, unvalidated).
+
+## D-052 — 2026-11-29 · Fixed Tijaru branding on every invoice PDF
+- **Decision:** logo mark + `TIJARU_URL` line in the footer of every page, no template key exists for it (`InvoiceTemplateSchema` is `.strict()`; test pins it). Mark = `web/public/apple-touch-icon.png`. Footer prints the full `https://tijaru.com` (user-confirmed 2026-11-29; `TIJARU_URL` env default).
+- **Rejected:** per-plan opt-out (not requested).
+
+## D-051 — 2026-11-29 · Template PDFs rendered with pdfkit, presets + per-key colour overrides, contrast guard
+- **Decision:** 3 presets (classic/modern/minimal), 7 colour keys, font, fr/en/ar, bank/RIB, show-flags, signature via `LocalStorageService`; live preview = POST with unsaved overrides (colours out of URLs). Text colour auto-flips to black/white below 3:1 contrast. Inspired by macompta `document.html.php` settings + Invoice Ninja designs.
+- **Known limit:** Arabic has no bidi reordering in pdfkit — mixed Arabic/Latin lines (labels + numbers) can display in the wrong order. Needs a bidi pass before promising full RTL.
+- **Rejected:** HTML→PDF (no renderer installed, heavy), Svelte/mPDF port.
+
+## D-050 — 2026-11-29 · E-invoice generation lives in `@euras-tech/einvoice` (own repo, vendored tarball)
+- **Decision:** TypeScript port of the generation core of `youniwemi/digital-invoice` (EN 16931 totals, UBL 2.1 Invoice/CreditNote, CII, rule subset). Zero runtime deps. Published 2026-11-29 as `@euras-tech/einvoice@0.1.0` on GitHub Packages (private repo `Euras-Tech/einvoice`). Backend installs it from the registry (`.npmrc` scope mapping, no token in it). Token = `PACKAGES_TOKEN` (classic PAT, read:packages) in `.env` (local) / `.env.prod` (server): `make install` reads it for `npm ci`; compose passes it as the `NPM_TOKEN` build arg (builder stage only) and BLANKS it for the running container (`environment: PACKAGES_TOKEN: ''` overrides `env_file`). CI uses the `PACKAGES_TOKEN` repo secret. Replaces the earlier vendored `file:` tarball (`backend/vendor`, removed).
+- **Not ported:** readers/parsers, ZUGFeRD 1, XRechnung/CIUS presets, schematron, PDF/A-3 + Factur-X embedding. `validate()` is a subset — KoSIT/ITB conformance run still pending.
+- **Rejected:** `@e-invoice-eu/core` (spike skipped, user asked for own package), wrapping PHP.
+
+## D-049 — 2026-11-29 · Sealing: number at issue, hash chain, DB immutability trigger
+- **Decision:** drafts carry `BROUILLON-<id>`; `POST /invoices/:id/issue` assigns the next gapless `FA-YYYY-NNNN` (`AV-` for credit notes) from `invoice_counters` (seeded from legacy max), year in Africa/Casablanca, chronological dates enforced, `seal_hash = sha256(prev|canonical json)`, seller/buyer snapshots frozen. Trigger `guard_issued` allows only `status`/`paid` changes (cascade deletes still allowed via `pg_trigger_depth()`). Cancel = credit note only (issued); `PATCH /status` limited to sent↔overdue.
+- **Rejected:** number at draft creation (racy, burns numbers), app-level lock only (no defence against direct SQL), new enum value.
+
+## D-048 — 2026-11-29 · Header (post-VAT) discount rejected at issue
+- **Decision:** EN 16931 allowances are pre-VAT; existing header discount is post-VAT. Issue fails with `einvoice_header_discount_unsupported`; discounts go on lines (package supports line allowances BG-27). DGI transport is a stub (`simulated: true`): platform API unpublished.
+- **Rejected:** converting header discount to pre-VAT allowance (changes totals).
+
 ## D-047 — 2026-11-16 · Decimal quantities: `double precision` + round-to-3 on write; unit rule enforced in clients
 - **Decision:** quantity columns that feed or mirror stock become `double precision` (migration 011), max 3 decimals. Every in-place arithmetic update goes through `roundedSum()` (`round((col + $1)::numeric, 3)::float8`), JS sums through `round3`/`sumQty`, so stored values are always exact 3-decimal doubles and `qty >= needed` stays reliable. API validates "≤ 3 decimals" (`zQty`). Which products may be fractional (kg, g, litre, ml — not piece / carton / pack) is enforced in mobile + web inputs only.
 - **Why:** node-pg returns `numeric` as text: `numeric(12,3)` would have turned every quantity read into a string across ~48 files, most of it invisible to `tsc` (`selectAll`, `camelRow`, raw SQL). With `double precision` the generated Kysely types are unchanged. Reference: Odoo (`float` qty + `float_round` with UoM rounding) and ERPNext (`Float` qty + precision) use the same model.
