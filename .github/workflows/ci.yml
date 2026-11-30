@@ -38,7 +38,14 @@ jobs:
         with:
           node-version: 22
           cache: npm
+          # Private @euras-tech/einvoice lives on GitHub Packages.
+          registry-url: https://npm.pkg.github.com
+          scope: '@euras-tech'
       - run: npm ci
+        env:
+          # GITHUB_TOKEN works once the package grants this repo Actions access (package settings →
+          # "Manage Actions access"); otherwise create a PACKAGES_TOKEN secret (PAT with read:packages).
+          NODE_AUTH_TOKEN: ${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
       - name: Apply database migrations
         env:
           PGPASSWORD: stock

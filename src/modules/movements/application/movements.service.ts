@@ -92,6 +92,7 @@ export class MovementsService {
             productId: input.productId,
             warehouseId: input.warehouseId,
             delta,
+            ...(input.unitCost !== undefined ? { unitCost: input.unitCost } : {}),
             ...(input.batch !== undefined ? { batch: input.batch } : {}),
             ...(input.expiry !== undefined ? { expiry: input.expiry } : {}),
           },

@@ -13,9 +13,9 @@ import {
   type UpdateCustomerData,
 } from '../domain/customers.repository';
 
-/** DTO field → DB column (`creditLimit`, `categoryId` differ). */
-const cols = ({ creditLimit, categoryId, ...rest }: UpdateCustomerData) =>
-  defined({ ...rest, credit_limit: creditLimit, category_id: categoryId });
+/** DTO field → DB column (`creditLimit`, `categoryId`, `ifNum` differ). */
+const cols = ({ creditLimit, categoryId, ifNum, ...rest }: UpdateCustomerData) =>
+  defined({ ...rest, credit_limit: creditLimit, category_id: categoryId, if_num: ifNum });
 
 @Injectable()
 export class KyselyCustomersRepository extends CustomersRepository {

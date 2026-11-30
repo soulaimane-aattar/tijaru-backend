@@ -5,6 +5,8 @@ import supertest from 'supertest';
 import { runSeed } from '../../prisma/seed'; // also loads .env (JWT secrets) via prisma/db.ts
 import { AppModule } from '../../src/app.module';
 
+import { topUpOpeningLots } from './stock-lots';
+
 export const DEMO = {
   owner: 'youssef@elamrani.ma',
   admin: 'fatima@elamrani.ma',
@@ -25,11 +27,16 @@ export async function bootTestApp(): Promise<INestApplication> {
   app.enableVersioning({ type: VersioningType.URI, defaultVersion: '1' });
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
   await app.init();
+  // Listen ONCE on 127.0.0.1 for the whole suite. Without this supertest opens (and closes) a fresh ephemeral
+  // listener per request: another local listener on the same port answered with its own 404, and concurrent
+  // requests closed each other's listener ("socket hang up") — random failures in different tests each run.
+  await app.listen(0, '127.0.0.1');
   return app;
 }
 
 export async function seedFresh(): Promise<void> {
   await runSeed({ silent: true });
+  await topUpOpeningLots(); // seed writes stock_levels directly, without lots
 }
 
 export async function login(

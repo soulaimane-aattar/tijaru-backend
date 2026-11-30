@@ -67,6 +67,20 @@ describe('MovementsService.record', () => {
     );
   });
 
+  it('forwards unitCost of an in movement to the ledger line', async () => {
+    const ledger = mockLedger();
+    const svc = new MovementsService(mockRepo(), ledger, mockDb());
+    await svc.record(baseInput({ unitCost: 14.5 }), actor);
+    expect(ledger.post.mock.calls[0]![0].lines[0]!.unitCost).toBe(14.5);
+  });
+
+  it('omits unitCost when absent (old app versions)', async () => {
+    const ledger = mockLedger();
+    const svc = new MovementsService(mockRepo(), ledger, mockDb());
+    await svc.record(baseInput(), actor);
+    expect(ledger.post.mock.calls[0]![0].lines[0]).not.toHaveProperty('unitCost');
+  });
+
   it('writes the ledger post and the activity log in the same transaction', async () => {
     const repo = mockRepo();
     const ledger = mockLedger();

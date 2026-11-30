@@ -452,6 +452,20 @@ export class KyselyDeliveryNotesRepository extends DeliveryNotesRepository {
     return rows.map((r) => ({ id: r.id, remaining: Number(r.remaining) }));
   }
 
+  async findSaleUnitCost(bonNumber: string, productId: string): Promise<number | null> {
+    const row = await this.db.q
+      .selectFrom('app.movements')
+      .select(sql<string | null>`sum(qty * unit_cost) / nullif(sum(qty), 0)`.as('cost'))
+      .where('business_id', '=', this.db.businessId)
+      .where('type', '=', 'out')
+      .where('ref', '=', bonNumber)
+      .where('productId', '=', productId)
+      .where('reason', '=', 'vente')
+      .where('unit_cost', 'is not', null)
+      .executeTakeFirst();
+    return row?.cost == null ? null : Number(row.cost);
+  }
+
   async findReturnedQtyByProduct(businessId: string, bonId: string): Promise<Map<string, number>> {
     const rows = await this.db.q
       .selectFrom('app.delivery_note_lines as l')

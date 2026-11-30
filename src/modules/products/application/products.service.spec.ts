@@ -78,7 +78,7 @@ describe('ProductsService.create — optional opening stock', () => {
     const { repo, ledger, svc } = setup();
     await svc.create(actor, base);
     expect(ledger.post).not.toHaveBeenCalled();
-    expect(repo.create).toHaveBeenCalledWith(expect.objectContaining({ stock: [] }));
+    expect(repo.create.mock.calls[0]?.[0]).not.toHaveProperty('stock'); // opening stock goes through the ledger only
   });
 
   it('with stock: posts one "in" ledger line per warehouse (merged, qty 0 dropped) seeded with purchase cost', async () => {
@@ -91,7 +91,7 @@ describe('ProductsService.create — optional opening stock', () => {
         { warehouseId: 'wh2', qty: 0 },
       ],
     });
-    expect(repo.create).toHaveBeenCalledWith(expect.objectContaining({ stock: [] }));
+    expect(repo.create.mock.calls[0]?.[0]).not.toHaveProperty('stock'); // opening stock goes through the ledger only
     expect(ledger.post).toHaveBeenCalledWith(
       expect.objectContaining({
         type: 'in',

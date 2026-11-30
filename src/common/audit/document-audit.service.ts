@@ -5,7 +5,7 @@ import { Db } from '../../database';
 import { newId } from '../../database/ids';
 
 export type DocType = 'invoice' | 'delivery_note' | 'estimate' | 'purchase_order';
-export type AuditAction = 'create' | 'update' | 'cancel' | 'status_change' | 'sign' | 'payment';
+export type AuditAction = 'create' | 'update' | 'cancel' | 'status_change' | 'sign' | 'payment' | 'issue' | 'credit_note';
 
 export interface AuditEntry {
   businessId: string;

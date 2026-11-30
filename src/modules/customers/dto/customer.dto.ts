@@ -8,6 +8,20 @@ export const CreateCustomerSchema = z.object({
     .string()
     .regex(/^\d{15}$/, 'ICE must be 15 digits')
     .optional(),
+  // E-invoicing fiscal identity (UBL BT-47/48/50..55). IF = Identifiant Fiscal.
+  ifNum: z
+    .string()
+    .regex(/^\d{7,8}$/, 'IF must be 7 or 8 digits')
+    .nullable()
+    .optional(),
+  // null clears the value (update) — e-invoice fields must be removable.
+  address: z.string().max(200).nullable().optional(),
+  email: z.string().email().max(120).nullable().optional(),
+  country: z
+    .string()
+    .regex(/^[A-Za-z]{2}$/, 'ISO 3166-1 alpha-2')
+    .transform((c) => c.toUpperCase())
+    .optional(),
   // Credit ceiling for dette alerts. null clears the limit.
   creditLimit: z.number().min(0).nullable().optional(),
   // null = uncategorised.

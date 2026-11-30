@@ -86,7 +86,10 @@ export class WebhookDispatcher {
       .innerJoin('app.webhooks as w', 'w.id', 'd.webhook_id')
       .select(['d.id', 'd.event', 'd.payload', 'd.createdAt', 'w.url', 'w.secret'])
       .where('d.status', '=', 'pending')
-      .where('d.next_at', '<=', new Date())
+      // Compare against the DATABASE clock (columns hold UTC): `next_at` defaults to the DB's now(), so using the app's
+      // `new Date()` made a just-created delivery "not due yet" whenever the DB clock was a few ms ahead of the app's
+      // (dev VM, or app and DB on different hosts) — and made the e2e drain tests flaky.
+      .where(sql<boolean>`d.next_at <= (now() AT TIME ZONE 'UTC')`)
       .orderBy('d.next_at', 'asc')
       .limit(limit)
       .execute();
