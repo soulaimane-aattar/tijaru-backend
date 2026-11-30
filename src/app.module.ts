@@ -26,6 +26,7 @@ import { BugReportsModule } from './modules/bug-reports/bug-reports.module';
 import { CategoriesModule } from './modules/categories/categories.module';
 import { CustomersModule } from './modules/customers/customers.module';
 import { DeliveryNotesModule } from './modules/delivery-notes/delivery-notes.module';
+import { EInvoiceModule } from './modules/einvoice/einvoice.module';
 import { EstimatesModule } from './modules/estimates/estimates.module';
 import { ExpenseCategoriesModule } from './modules/expense-categories/expense-categories.module';
 import { ExpensesModule } from './modules/expenses/expenses.module';
@@ -67,6 +68,7 @@ import { WarehousesModule } from './modules/warehouses/warehouses.module';
     PurchaseOrdersModule,
     InventoryModule,
     InvoicesModule,
+    EInvoiceModule,
     EstimatesModule,
     DeliveryNotesModule,
     ReportsModule,

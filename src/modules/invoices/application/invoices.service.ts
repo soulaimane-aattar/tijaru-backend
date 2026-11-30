@@ -3,15 +3,21 @@ import { Injectable } from '@nestjs/common';
 import { DocumentAuditService } from '../../../common/audit/document-audit.service';
 import type { AuthUser } from '../../../common/auth/auth-user.type';
 import { DomainError, NotFoundError } from '../../../common/errors';
+import { newId } from '../../../database/ids';
+import { computeInvoiceTotals, toEInvoice } from '../../einvoice/domain/mapper';
 import {
   InvoicesRepository,
   type InvoiceCreateData,
   type InvoiceDetail,
   type InvoiceLineData,
   type InvoiceRow,
+  type BuyerSnapshot,
+  type SellerSnapshot,
 } from '../domain/invoices.repository';
+import { creditLineViolation, draftKey, localDay, sealHash, sortedLines, type DraftKeyInput } from '../domain/seal';
 import type {
   CreateInvoiceInput,
+  CreditNoteInput,
   InvoiceStatus,
   ListInvoicesQuery,
   RecordPaymentInput,
@@ -19,8 +25,6 @@ import type {
 } from '../dto/invoices.dto';
 
 const round2 = (n: number): number => Math.round(n * 100) / 100;
-
-const PREFIX = (year: number): string => `FA-${year}-`;
 
 /**
  * Line total (HT after per-line discount) then TTC via VAT.
@@ -67,6 +71,9 @@ export class InvoicesService {
   }
 
   async create(input: CreateInvoiceInput, actor: AuthUser): Promise<InvoiceDetail> {
+    if (input.status !== 'draft') {
+      throw new DomainError('must_issue', 'Invoices are created as drafts; use the issue action', 422);
+    }
     const date = input.date ?? new Date();
     if (input.dueDate.getTime() < date.getTime()) {
       throw new DomainError('invalid_due_date', 'Due date cannot be before invoice date', 422);
@@ -90,7 +97,8 @@ export class InvoicesService {
     }
     const total = round2(gross - discount);
 
-    const number = await this.nextNumber(actor.businessId, date.getFullYear());
+    // Real numbers are assigned gaplessly at issue; drafts carry a unique placeholder.
+    const number = `BROUILLON-${newId().slice(-8)}`;
 
     const data: InvoiceCreateData = {
       businessId: actor.businessId,
@@ -129,13 +137,16 @@ export class InvoicesService {
   ): Promise<InvoiceDetail> {
     const existing = await this.repo.findDetail(businessId, id);
     if (!existing) throw new NotFoundError('Invoice', id);
-    if (existing.status !== 'draft') {
+    if (existing.status !== 'draft' || existing.issuedAt) {
       throw new DomainError('cannot_edit', 'Only draft invoices can be edited', 422);
     }
 
     const updateData: Parameters<typeof this.repo.update>[1] = {};
     const changes: Record<string, { old: unknown; new: unknown }> = {};
 
+    if (input.customerId !== undefined && input.customerId !== existing.customerId && existing.creditOfId) {
+      throw new DomainError('credit_note_customer_locked', 'A credit note keeps the customer of its invoice', 422);
+    }
     if (input.customerId !== undefined && input.customerId !== existing.customerId) {
       updateData.customerId = input.customerId;
       changes.customerId = { old: existing.customerId, new: input.customerId };
@@ -144,7 +155,6 @@ export class InvoicesService {
     if (input.dueDate !== undefined) updateData.dueDate = input.dueDate;
     if (input.notes !== undefined) updateData.notes = input.notes ?? null;
     if (input.terms !== undefined) updateData.terms = input.terms ?? null;
-    if (input.status !== undefined) updateData.status = input.status;
 
     if (input.lines) {
       let ht = 0;
@@ -194,14 +204,6 @@ export class InvoicesService {
     return result;
   }
 
-  /** Sequential per-business, per-year: FA-2026-0001, FA-2026-0002, … */
-  private async nextNumber(businessId: string, year: number): Promise<string> {
-    const prefix = PREFIX(year);
-    const last = await this.repo.findLastNumber(businessId, prefix);
-    const n = last ? parseInt(last.slice(prefix.length), 10) || 0 : 0;
-    return `${prefix}${String(n + 1).padStart(4, '0')}`;
-  }
-
   async recordPayment(
     businessId: string,
     id: string,
@@ -211,6 +213,12 @@ export class InvoicesService {
     if (!inv) throw new NotFoundError('Invoice', id);
     if (inv.status === 'cancelled') {
       throw new DomainError('cancelled_invoice', 'Cannot pay a cancelled invoice', 422);
+    }
+    if (inv.kind === 'credit_note') {
+      throw new DomainError('credit_note_not_payable', 'Credit notes cannot receive payments', 422);
+    }
+    if (!inv.issuedAt && inv.status === 'draft') {
+      throw new DomainError('not_issued', 'Issue the invoice before recording a payment', 422);
     }
     const remaining = round2(inv.total - inv.paid);
     if (input.amount > remaining + 0.005) {
@@ -230,6 +238,9 @@ export class InvoicesService {
   async cancel(businessId: string, id: string, actor: AuthUser): Promise<void> {
     const inv = await this.repo.findDetail(businessId, id);
     if (!inv) throw new NotFoundError('Invoice', id);
+    if (inv.issuedAt) {
+      throw new DomainError('use_credit_note', 'Issued invoices are cancelled with a credit note', 422);
+    }
     if (inv.status === 'paid') {
       throw new DomainError('cannot_cancel_paid', 'Paid invoices cannot be cancelled', 422);
     }
@@ -253,9 +264,171 @@ export class InvoicesService {
     });
   }
 
+  /** Only sent ↔ overdue is a manual transition; paid/partial come from payments, cancelled from credit notes. */
   async setStatus(businessId: string, id: string, status: InvoiceStatus): Promise<void> {
     const inv = await this.repo.findDetail(businessId, id);
     if (!inv) throw new NotFoundError('Invoice', id);
+    const manual: InvoiceStatus[] = ['sent', 'overdue'];
+    if (!manual.includes(status) || !manual.includes(inv.status)) {
+      throw new DomainError('invalid_transition', `Cannot change status ${inv.status} → ${status}`, 422);
+    }
     await this.repo.updateStatus(id, status);
+  }
+
+  async liveSeller(businessId: string): Promise<SellerSnapshot> {
+    return this.repo.getSeller(businessId);
+  }
+
+  /** Live seller/buyer for rendering a draft (issued invoices use their sealed snapshots). */
+  async liveParties(businessId: string, customerId: string): Promise<{ seller: SellerSnapshot; buyer: BuyerSnapshot }> {
+    return { seller: await this.repo.getSeller(businessId), buyer: await this.repo.getBuyer(businessId, customerId) };
+  }
+
+  /** Seal a draft: gapless number, immutable snapshots, EN 16931 totals, hash chain. */
+  async issue(businessId: string, id: string, actor: AuthUser): Promise<InvoiceDetail> {
+    const inv = await this.repo.findDetail(businessId, id);
+    if (!inv) throw new NotFoundError('Invoice', id);
+    if (inv.issuedAt || inv.status !== 'draft') {
+      throw new DomainError('already_issued', 'Invoice is already issued', 422);
+    }
+    if (inv.discount > 0) {
+      throw new DomainError(
+        'einvoice_header_discount_unsupported',
+        'Move the global discount onto the invoice lines before issuing',
+        422,
+      );
+    }
+    if (inv.lines.length === 0) throw new DomainError('no_lines', 'Invoice has no lines', 422);
+
+    const seller = await this.repo.getSeller(businessId);
+    if (!seller.ice || !seller.ifNum) {
+      throw new DomainError('seller_fiscal_ids_missing', 'Business ICE and IF are required to issue invoices', 422);
+    }
+    const buyer = await this.repo.getBuyer(businessId, inv.customerId);
+
+    const issuedAt = new Date();
+    const kind = inv.kind;
+    // Series year and the chronological-order check are done by the repository under the counter lock.
+    let credited: { number: string; day: string } | undefined;
+    if (inv.creditOfId) {
+      const original = await this.repo.findDetail(businessId, inv.creditOfId);
+      if (!original) throw new NotFoundError('Invoice', inv.creditOfId);
+      credited = { number: original.number, day: original.issuedDay ?? localDay(original.date) };
+    }
+
+    const doc = toEInvoice({ ...inv, issuedAt }, seller, buyer, credited);
+    // Validate BEFORE a number is consumed: the seal is irreversible, so an invoice that could never
+    // be exported (e.g. buyer without any address) must be fixed while it is still a draft.
+    const issues = doc.validate();
+    if (issues.length > 0) {
+      throw new DomainError('einvoice_invalid', issues.map((i) => `${i.rule}: ${i.message}`).join(' | '), 422);
+    }
+    const totals = doc.totals();
+    const expected = draftKey(inv);
+    const data = {
+      verify: (current: DraftKeyInput): boolean => draftKey(current) === expected,
+      prefix: await this.repo.getPrefix(businessId, kind),
+      kind,
+      issuedAt,
+      seller,
+      buyer,
+      ht: totals.taxExclusive,
+      tva: totals.taxTotal,
+      total: totals.taxInclusive,
+      hashOf: (number: string, prev: string | null): string =>
+        sealHash(prev, {
+          number,
+          kind,
+          issuedAt,
+          creditOfId: inv.creditOfId,
+          currency: inv.currency,
+          seller,
+          buyer,
+          lines: sortedLines(inv.lines),
+          ht: totals.taxExclusive,
+          tva: totals.taxTotal,
+          total: totals.taxInclusive,
+        }),
+    };
+    const result = await this.repo.issue(businessId, id, data);
+    await this.audit.log({
+      businessId,
+      docType: 'invoice',
+      docId: id,
+      docNumber: result.number,
+      action: 'issue',
+      userId: actor.id,
+      userName: result.issuedByName,
+    });
+    return result;
+  }
+
+  /** Draft credit note linked to an issued invoice (full copy by default); sealed through `issue`. */
+  async createCreditNote(
+    businessId: string,
+    originalId: string,
+    input: CreditNoteInput,
+    actor: AuthUser,
+  ): Promise<InvoiceDetail> {
+    const original = await this.repo.findDetail(businessId, originalId);
+    if (!original) throw new NotFoundError('Invoice', originalId);
+    if (!original.issuedAt || original.kind !== 'invoice') {
+      throw new DomainError('not_creditable', 'Only issued invoices can be credited', 422);
+    }
+    if (input.lines) {
+      // Custom credit lines must correspond to invoiced lines (same product, price, VAT) and, together with the
+      // credit notes already made, never exceed the invoiced quantity (lines of one product are pooled).
+      const bad = creditLineViolation(original.lines, await this.repo.creditedLines(businessId, originalId), input.lines);
+      if (bad) {
+        throw new DomainError('credit_line_not_in_invoice', `Credit line "${bad}" does not match the invoice or exceeds its remaining quantity`, 422);
+      }
+    }
+    const lines: InvoiceLineData[] = (input.lines ?? original.lines).map((l) => ({
+      productId: l.productId,
+      label: l.label,
+      qty: l.qty,
+      priceHt: l.priceHt,
+      vat: l.vat,
+      discount: round2(l.discount),
+    }));
+    // Same EN 16931 per-VAT-group rounding as the sealed original, so a full credit equals it to the cent.
+    const t = computeInvoiceTotals(lines.map((l) => ({ ...l, id: '' })));
+    const ht = t.taxExclusive;
+    const tva = t.taxTotal;
+    const total = t.taxInclusive;
+    const already = await this.repo.sumCredited(businessId, originalId);
+    if (already + total > original.total + 0.005) {
+      throw new DomainError('credit_exceeds_invoice', 'Credit notes exceed the invoice total', 422);
+    }
+    const now = new Date();
+    const result = await this.repo.create({
+      businessId,
+      number: `BROUILLON-${newId().slice(-8)}`,
+      date: now,
+      dueDate: now,
+      customerId: original.customerId,
+      issuedById: actor.id,
+      status: 'draft',
+      ht,
+      tva,
+      discount: 0,
+      total,
+      notes: null,
+      terms: null,
+      lines,
+      kind: 'credit_note',
+      creditOfId: originalId,
+      creditReason: input.reason,
+    });
+    await this.audit.log({
+      businessId,
+      docType: 'invoice',
+      docId: result.id,
+      docNumber: original.number,
+      action: 'credit_note',
+      userId: actor.id,
+      userName: result.issuedByName,
+    });
+    return result;
   }
 }

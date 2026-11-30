@@ -21,6 +21,8 @@ const envSchema = z.object({
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
   /** Root directory for receipt images. Relative paths resolve from the API's cwd. */
   UPLOADS_DIR: z.string().default('./uploads'),
+  /** Printed on every invoice PDF next to the Tijaru mark (not configurable per business). */
+  TIJARU_URL: z.string().url().default('https://tijaru.com'),
   /** Compose-network address of the Python OCR service. */
   OCR_SERVICE_URL: z.string().url().default('http://ocr:8000'),
   OCR_TIMEOUT_MS: z.coerce.number().int().positive().default(15_000),

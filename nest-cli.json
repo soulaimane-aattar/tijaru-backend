@@ -4,7 +4,16 @@
   "sourceRoot": "src",
   "compilerOptions": {
     "deleteOutDir": true,
-    "assets": [{ "include": "common/pdf/fonts/**/*.ttf", "outDir": "dist/src" }],
+    "assets": [
+      {
+        "include": "common/pdf/fonts/**/*.ttf",
+        "outDir": "dist/src"
+      },
+      {
+        "include": "common/pdf/assets/**/*.png",
+        "outDir": "dist/src"
+      }
+    ],
     "watchAssets": true
   }
 }
