@@ -23,6 +23,27 @@
 
 ## Log
 
+### 2026-11-30 — Fix: unstable e2e runs (two independent root causes)
+- **Step:** (1) `test/helpers/test-app.ts` and `test/expenses.e2e-spec.ts` now `app.listen(0, '127.0.0.1')` once per suite. Before, supertest opened and closed a fresh ephemeral listener per request: failing requests never reached the app (absent from its request log) and got a foreign 404, or "socket hang up" when concurrent requests closed each other's listener — a different random test failed each run (invoices-issue, stock-lots, movements, crud-batch). (2) `WebhookDispatcher.drain()` compared `next_at` (stamped by the DB clock) with the app's `new Date()`; the dev DB VM clock is ~3.5 ms ahead of the host, so a just-created delivery was "not due yet" and the 3 webhook-delivery tests in `integrations` failed almost every repeat run. It now compares with the DB clock (`now() AT TIME ZONE 'UTC'`) — also removes the same latent skew risk between app and DB hosts in production.
+- **Result:** ✅ before: 3 of 4 consecutive full runs failed; after: 4 of 4 consecutive full runs 306/306 (20 suites), `integrations` 8/8 alone, backend unit 793/793, lint clean on touched files. Diagnosis evidence: PG clock minus host clock measured +3.1…4.3 ms; competing-process watch showed only our own jest.
+- **Decisions:** none.
+- **Next:** none for this item.
+
+
+### 2026-11-30 — E-invoicing: third audit fixes
+- **Step:** credit lines pool same-product invoice lines and are capped cumulatively across credit notes (service + under the lock in `repo.issue`); web PDF tab now closed on ANY failure (network, blob); `make prod-config` masks the build token; `make install` strips CR/inline comments/quotes and passes the token via a 0600 temp `--userconfig` (not on the command line); backfill refuses a (business, year) that already has a hash-chain head (exit 2) and warns using the Casablanca year from Postgres; e2e chronology fixture fixed to Dec 30 of the current year (skips in the last days of a year instead of flaking at New Year).
+- **Result:** ✅ backend `tsc` clean, `npm test` 793/793, e2e `invoices-issue` 18/18 (new: pooled + cumulative credit lines), pgTAP 001–004 ok, backfill verified on scratch (chained year refused with exit 2, other year sealed with Casablanca-year warning), `make install` verified with quotes + inline comment + CRLF, `make prod-config` shows `NPM_TOKEN: ***`, web 258/258 (incl. 2 new download-failure tests). ❌/NOT verified: full e2e is unstable when run all at once — one run failed `stock-lots` (other session's new suite, 2 tests), another failed `movements` + `crud-batch`, both of which pass when run alone (32/32); cause not found, suspect interference from concurrent work on the shared scratch DB/other session. Docker build and CI still unverified; `.npmrc` is untracked and MUST be committed (Dockerfiles COPY it).
+- **Decisions:** D-061 extended. (Renumbered from D-054 to resolve the clash with the lots branch's D-054.)
+- **Next:** create the `PACKAGES_TOKEN` secret for CI; free Docker disk and run `make prod-build`; commit (stage only e-invoice files, include `.npmrc`).
+
+
+### 2026-11-29 — E-invoicing: second audit fixes
+- **Step:** (1) CI installs the private package (`registry-url`, `NODE_AUTH_TOKEN` = `PACKAGES_TOKEN` secret or `GITHUB_TOKEN`); (2) timezone: single `AT TIME ZONE 'Africa/Casablanca'` and Postgres-derived `issuedDay`/series year (see D-061); (3) backfill: `issued_at` = min(date, now), UTC parsing of naive timestamps, deterministic line order, warnings; (4) walk-in buyers invoiceable (package 0.1.1 published, backend on `^0.1.1`); (5) fingerprint also covers dueDate/notes/terms; web: preview uses the refresh-aware fetch and skips invalid drafts, PDF tab opened synchronously, customer IF/address/email clearable, modal shows its own error, error map in one literal; credit-note lines must match the invoice; Docker build fails fast on empty `NPM_TOKEN`; dev compose warns not to put the token in `.env`.
+- **Result:** ✅ backend `tsc` clean, `npm test` 787/787, e2e 20 suites 305/305 on two consecutive runs (invoices-issue 17/17 incl. chronology rejection consuming no number, walk-in buyer, seller-without-address), pgTAP 001–004 ok, backfill dry-run/apply verified on scratch (future date clamped, 2023-03-01 sealed at 00:00 UTC), web 251 pass. ❌/NOT verified: Docker image build (Docker VM disk full), CI run (needs `PACKAGES_TOKEN` secret or package Actions access — not created), Casablanca midnight boundary only tested as SQL expression (summer), not end to end. Pre-existing and untouched: web `InvoiceFormPage`/`SettingsPage`(4)/`CustomersPage`(1) tests, `app.module.ts` import order from stock-lots, delivery-notes spec lint warning.
+- **Decisions:** D-061.
+- **Next:** create the `PACKAGES_TOKEN` repo secret (read:packages PAT) or grant the backend repo access in the package settings; free Docker disk and run `NPM_TOKEN=… make prod-build`; commit.
+
+
 ### 2026-11-29 — Stock lots, FIFO costing, margins (plan 2026-11-29-stock-lots-fifo)
 
 - **Step:** all 11 tasks on branch `feat/stock-lots` in 3 repos. Commits: backend `499b415..587514b` (+ the docs commit of Task 11), web `db3f5ef..2a3c1a3`, mobile `41507a3..bebbb2a`.
