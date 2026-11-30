@@ -680,7 +680,10 @@ describe('DeliveryNotesService.payCustomerDebt', () => {
     const r = repo();
     r.listOpenBonsForCustomer.mockResolvedValue(open);
     await makeSvc(r, products()).payCustomerDebt(BID, 'c1', { amount: 45, method: 'cash' }, actor);
-    const calls = r.addPayment.mock.calls.map((c: any[]) => [c[0].deliveryNoteId, c[0].amount]);
+    const calls = r.addPayment.mock.calls.map((c: unknown[]) => {
+      const p = c[0] as { deliveryNoteId: string; amount: number };
+      return [p.deliveryNoteId, p.amount];
+    });
     expect(calls).toEqual([
       ['a', 30],
       ['b', 15],
