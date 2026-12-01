@@ -10,6 +10,7 @@ import {
   effectiveCapabilities,
   expenseLevelOf,
   hasPermission,
+  levelCaps,
   levelOverrides,
 } from './permissions';
 
@@ -182,5 +183,10 @@ describe('per-service levels (expenses)', () => {
   it('unknown level → no overrides', () => {
     expect(levelOverrides('expenses', 'god')).toEqual([]);
   });
-});
 
+  it('levelCaps lists every capability a level can touch (what "default" clears)', () => {
+    expect(levelCaps('expenses').sort()).toEqual(
+      ['expenses.approve', 'expenses.create', 'expenses.delete', 'expenses.edit', 'expenses.view', 'expenses.viewAll'].sort(),
+    );
+  });
+});

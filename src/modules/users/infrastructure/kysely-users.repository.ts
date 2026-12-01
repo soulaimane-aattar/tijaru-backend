@@ -165,7 +165,17 @@ export class KyselyUsersRepository extends UsersRepository {
         .where('business_id', '=', businessId)
         .where('id', '=', id)
         .execute();
-      if (await this.writeOverrides(q, id, data.capOverrides)) {
+      let changed = await this.writeOverrides(q, id, data.capOverrides);
+      if (data.clearCaps?.length) {
+        await q
+          .deleteFrom('app_auth.user_overrides')
+          .where('business_id', '=', businessId)
+          .where('userId', '=', id)
+          .where('capId', 'in', data.clearCaps)
+          .execute();
+        changed = true;
+      }
+      if (changed) {
         // Granted capabilities changed: invalidate outstanding tokens so the new level applies at once.
         await q
           .updateTable('app_auth.users')

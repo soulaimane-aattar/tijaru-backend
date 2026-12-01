@@ -34,6 +34,8 @@ export interface UpdateUserData {
   restrictModules?: boolean | undefined;
   moduleAccess?: string[] | undefined;
   capOverrides?: CapOverride[] | undefined;
+  /** Override rows to delete (a level set back to "default"). */
+  clearCaps?: string[] | undefined;
 }
 
 export abstract class UsersRepository {

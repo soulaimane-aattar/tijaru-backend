@@ -123,6 +123,14 @@ describe('UsersService per-service levels (expenses)', () => {
     expect(caps(r, 'update')).toMatchObject({ 'expenses.approve': true });
   });
 
+  it('update: level "default" removes the overrides so the role defaults apply again', async () => {
+    const r = repo();
+    await svc(r).update('u1', { moduleLevels: { expenses: 'default' } });
+    const data = r.update.mock.calls[0]![1] as { capOverrides?: unknown; clearCaps?: string[] };
+    expect(data.capOverrides).toBeUndefined();
+    expect(data.clearCaps).toEqual(expect.arrayContaining(['expenses.approve', 'expenses.viewAll', 'expenses.create']));
+  });
+
   it('get: exposes the derived level so the edit form can pre-select it', async () => {
     const r = repo();
     (r as unknown as { findDetail: jest.Mock }).findDetail = jest.fn().mockResolvedValue({

@@ -4,7 +4,7 @@ import * as bcrypt from 'bcrypt';
 import { ConflictError, DomainError, NotFoundError } from '../../../common/errors';
 import { ENV_TOKEN } from '../../../config/config.module';
 import type { Env } from '../../../config/env';
-import { levelOverrides, LEVELED_MODULES, expenseLevelOf, type ModuleLevels, type RoleId } from '../../../domain/permissions';
+import { levelCaps, levelOverrides, LEVELED_MODULES, expenseLevelOf, type ModuleLevels, type RoleId } from '../../../domain/permissions';
 import { UsersRepository } from '../domain/users.repository';
 import type { CreateUserInput, UpdateUserInput } from '../dto/user.dto';
 
@@ -29,14 +29,16 @@ export class UsersService {
   }
 
   /** Per-service levels → capability overrides. Owners always have everything: a level on them is an error. */
-  private levelFields(role: string, levels: ModuleLevels | undefined): { capOverrides?: { capId: string; granted: boolean }[] } {
+  private levelFields(
+    role: string,
+    levels: ModuleLevels | undefined,
+  ): { capOverrides?: { capId: string; granted: boolean }[]; clearCaps?: string[] } {
     if (!levels) return {};
     if (role === 'owner') throw new DomainError('owner_unrestricted', 'Owners always have every level', 422);
-    const capOverrides = LEVELED_MODULES.flatMap((m) => {
-      const level = (levels as Record<string, string | undefined>)[m];
-      return level ? levelOverrides(m, level) : [];
-    });
-    return capOverrides.length ? { capOverrides } : {};
+    const picked = LEVELED_MODULES.map((m) => [m, (levels as Record<string, string | undefined>)[m]] as const).filter(([, l]) => l);
+    const capOverrides = picked.filter(([, l]) => l !== 'default').flatMap(([m, l]) => levelOverrides(m, l!));
+    const clearCaps = picked.filter(([, l]) => l === 'default').flatMap(([m]) => levelCaps(m));
+    return { ...(capOverrides.length ? { capOverrides } : {}), ...(clearCaps.length ? { clearCaps } : {}) };
   }
 
   /**

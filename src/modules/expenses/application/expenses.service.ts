@@ -122,6 +122,16 @@ export class ExpensesService {
     }
   }
 
+  /**
+   * Editing or deleting a draft/refused expense is the creator's job (Odoo: approvers decide, they do not rewrite
+   * someone else's expense). The owner may step in.
+   */
+  private assertCanModify(s: ExpenseState, actor: Actor): void {
+    if (s.createdById !== actor.id && actor.role !== 'owner') {
+      throw new ForbiddenError('Only the creator or the owner can modify this expense');
+    }
+  }
+
   /** Approving/refusing: needs the capability, and nobody but the owner may decide on their own expense. */
   private assertCanDecide(s: ExpenseState, actor: Actor): void {
     if (!hasPermission(actor, 'expenses.approve')) throw new ForbiddenError('Missing capability: expenses.approve');
@@ -165,6 +175,7 @@ export class ExpensesService {
 
   async update(id: string, input: UpdateExpenseInput, actor: Actor): Promise<unknown> {
     const s = await this.accessible(id, actor);
+    this.assertCanModify(s, actor);
     this.assertStatus(s, ['draft'], 'edit');
     if (input.category !== undefined) await this.assertCategoryUsable(input.category);
     // Replacing the receipt orphans the old file — drop it, best-effort.
@@ -256,6 +267,7 @@ export class ExpensesService {
 
   async remove(id: string, actor: Actor): Promise<void> {
     const found = await this.accessible(id, actor);
+    this.assertCanModify(found, actor);
     // Submitted/approved expenses are part of the approval record: reset to draft first.
     this.assertStatus(found, ['draft', 'refused'], 'delete');
     await this.expenses.logActivity({
@@ -426,6 +438,7 @@ export class ExpensesService {
 
   async addPhoto(expenseId: string, buffer: Buffer, businessId: string, actor: Actor): Promise<{ id: string; path: string }> {
     const expense = await this.accessible(expenseId, actor);
+    this.assertCanModify(expense, actor);
     this.assertStatus(expense, ['draft'], 'add a photo to');
     const ext = this.storage.sniffExtension(buffer);
     if (!ext) throw new ValidationError('Unsupported image format');
@@ -458,6 +471,7 @@ export class ExpensesService {
     const expense = await this.accessible(photo.expenseId, actor).catch(() => {
       throw new NotFoundError('ExpensePhoto', photoId);
     });
+    this.assertCanModify(expense, actor);
     this.assertStatus(expense, ['draft'], 'remove a photo from');
     await this.expenses.deletePhoto(photoId);
     await this.storage.remove(photo.path).catch(() => undefined);

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { EXPENSE_LEVELS, ROLE_IDS } from '../../../domain/permissions';
+import { EXPENSE_LEVEL_INPUTS, ROLE_IDS } from '../../../domain/permissions';
 
 const RoleEnum = z.enum(ROLE_IDS);
 
@@ -8,7 +8,7 @@ const RoleEnum = z.enum(ROLE_IDS);
 const ModulesField = z.array(z.string().min(1).max(40)).max(40).nullable();
 
 /** Per-service level (see MODULE_LEVEL_DEFS). Omitted service = role defaults; owners cannot be levelled. */
-const ModuleLevelsField = z.object({ expenses: z.enum(EXPENSE_LEVELS).optional() }).strict();
+const ModuleLevelsField = z.object({ expenses: z.enum(EXPENSE_LEVEL_INPUTS).optional() }).strict();
 
 export const CreateUserSchema = z.object({
   name: z.string().min(1).max(120),

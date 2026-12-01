@@ -293,6 +293,19 @@ describe('ExpensesService — approval workflow (Odoo hr_expense model)', () => 
     await expect(service(r).remove('e1', owner)).rejects.toBeInstanceOf(ConflictError);
   });
 
+  it('an approver cannot edit, delete or add photos to someone else’s draft; the owner can step in', async () => {
+    const r = repo();
+    r.findDetail.mockResolvedValue({ id: 'e1', amount: 1 });
+    r.update.mockResolvedValue(1);
+    r.delete.mockResolvedValue(1);
+    r.findState.mockResolvedValue(state({ status: 'draft', createdById: 'emp-1' }));
+    await expect(service(r).update('e1', { amount: 2 }, approver)).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(service(r).remove('e1', approver)).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(service(r).addPhoto('e1', JPEG, 'biz1', approver)).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(service(r).update('e1', { amount: 2 }, owner)).resolves.toBeDefined();
+    await expect(service(r).remove('e1', owner)).resolves.toBeUndefined();
+  });
+
   it('submit: draft → submitted; the owner’s own draft is auto-approved', async () => {
     const r = repo();
     r.findDetail.mockResolvedValue({ id: 'e1' });

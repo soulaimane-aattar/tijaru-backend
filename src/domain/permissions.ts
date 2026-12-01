@@ -241,7 +241,15 @@ export type LeveledModule = keyof typeof MODULE_LEVEL_DEFS;
 export const LEVELED_MODULES = Object.keys(MODULE_LEVEL_DEFS) as LeveledModule[];
 export const EXPENSE_LEVELS = ['employee', 'approver'] as const;
 export type ExpenseLevel = (typeof EXPENSE_LEVELS)[number];
-export type ModuleLevels = { expenses?: ExpenseLevel | undefined };
+/** `default` = remove the level: the role's own defaults apply again. */
+export const EXPENSE_LEVEL_INPUTS = [...EXPENSE_LEVELS, 'default'] as const;
+export type ModuleLevels = { expenses?: ExpenseLevel | 'default' | undefined };
+
+/** Capabilities a level may override: clearing the level deletes exactly these overrides. */
+export function levelCaps(module: LeveledModule): CapabilityId[] {
+  const defs = Object.values(MODULE_LEVEL_DEFS[module]) as { grant: readonly CapabilityId[]; deny: readonly CapabilityId[] }[];
+  return [...new Set(defs.flatMap((d) => [...d.grant, ...d.deny]))];
+}
 
 /** Capability overrides that realise `level` of `module` for a user. */
 export function levelOverrides(module: LeveledModule, level: string): { capId: CapabilityId; granted: boolean }[] {
