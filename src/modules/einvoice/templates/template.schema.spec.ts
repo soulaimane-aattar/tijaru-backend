@@ -1,4 +1,4 @@
-import { contrast, InvoiceTemplateSchema, PRESETS, readable, resolveTemplate } from './template.schema';
+import { contrast, DEFAULT_STYLE, InvoiceTemplateSchema, presetCatalog, PRESET_IDS, PRESET_STYLES, PRESETS, readable, resolveTemplate, STYLE_RANGES } from './template.schema';
 
 describe('InvoiceTemplateSchema', () => {
   it('accepts a partial valid template', () => {
@@ -59,5 +59,37 @@ describe('number prefixes', () => {
   it('defaults to FA / AV', () => {
     expect(resolveTemplate(undefined)).toMatchObject({ invoicePrefix: 'FA', creditPrefix: 'AV' });
     expect(resolveTemplate({ invoice_prefix: 'INV', credit_prefix: 'CN' })).toMatchObject({ invoicePrefix: 'INV', creditPrefix: 'CN' });
+  });
+});
+
+describe('style + named presets', () => {
+  it('every preset id has colours, layout defaults and valid hex values', () => {
+    for (const id of PRESET_IDS) {
+      expect(PRESETS[id].bg).toMatch(/^#[0-9A-Fa-f]{6}$/);
+      expect(PRESET_STYLES[id]).toBeDefined();
+      expect(InvoiceTemplateSchema.safeParse({ preset: id, colors: PRESETS[id] }).success).toBe(true);
+    }
+  });
+  it('accepts in-range style, rejects out-of-range / unknown keys', () => {
+    expect(InvoiceTemplateSchema.safeParse({ style: { fontSize: 11, cellAlign: 'center' } }).success).toBe(true);
+    for (const k of Object.keys(STYLE_RANGES) as (keyof typeof STYLE_RANGES)[]) {
+      expect(InvoiceTemplateSchema.safeParse({ style: { [k]: STYLE_RANGES[k][1] + 1 } }).success).toBe(false);
+      expect(InvoiceTemplateSchema.safeParse({ style: { [k]: STYLE_RANGES[k][0] - 1 } }).success).toBe(false);
+    }
+    expect(InvoiceTemplateSchema.safeParse({ style: { cellAlign: 'justify' } }).success).toBe(false);
+    expect(InvoiceTemplateSchema.safeParse({ style: { hideBrand: 1 } }).success).toBe(false);
+  });
+  it('no row → default style; saved style overrides only its own key', () => {
+    expect(resolveTemplate(undefined).style).toEqual(DEFAULT_STYLE);
+    expect(resolveTemplate({ style: { cellPad: 12 } }).style).toEqual({ ...DEFAULT_STYLE, cellPad: 12 });
+  });
+});
+
+describe('presetCatalog', () => {
+  it('lists every preset with merged style; exactly 5 non-legacy named models', () => {
+    const c = presetCatalog();
+    expect(c.presets.map((p) => p.id)).toEqual([...PRESET_IDS]);
+    expect(c.presets.filter((p) => !p.legacy).map((p) => p.label)).toEqual(['Corporate Classic', 'Modern Minimalist', 'Elegant Professional', 'Business Formal', 'Eco Friendly']);
+    expect(c.presets.every((p) => InvoiceTemplateSchema.safeParse({ preset: p.id, colors: p.colors, style: p.style, font: p.font }).success)).toBe(true);
   });
 });

@@ -507,6 +507,7 @@ export interface AppInvoiceTemplates {
   rib: string | null;
   show: Generated<Json>;
   signature_path: string | null;
+  style: Generated<Json>;
   updatedAt: Generated<Timestamp>;
 }
 
