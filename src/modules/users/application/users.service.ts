@@ -4,6 +4,7 @@ import * as bcrypt from 'bcrypt';
 import { ConflictError, DomainError, NotFoundError } from '../../../common/errors';
 import { ENV_TOKEN } from '../../../config/config.module';
 import type { Env } from '../../../config/env';
+import { levelOverrides, LEVELED_MODULES, expenseLevelOf, type ModuleLevels, type RoleId } from '../../../domain/permissions';
 import { UsersRepository } from '../domain/users.repository';
 import type { CreateUserInput, UpdateUserInput } from '../dto/user.dto';
 
@@ -19,9 +20,23 @@ export class UsersService {
   }
 
   async get(id: string): Promise<unknown> {
-    const user = await this.users.findDetail(id);
+    const user = (await this.users.findDetail(id)) as
+      | { role: RoleId; overrides: { capId: string; granted: boolean }[] }
+      | null;
     if (!user) throw new NotFoundError('User', id);
-    return user;
+    const overrides = Object.fromEntries(user.overrides.map((o) => [o.capId, o.granted]));
+    return { ...user, moduleLevels: { expenses: expenseLevelOf({ role: user.role, overrides }) } };
+  }
+
+  /** Per-service levels → capability overrides. Owners always have everything: a level on them is an error. */
+  private levelFields(role: string, levels: ModuleLevels | undefined): { capOverrides?: { capId: string; granted: boolean }[] } {
+    if (!levels) return {};
+    if (role === 'owner') throw new DomainError('owner_unrestricted', 'Owners always have every level', 422);
+    const capOverrides = LEVELED_MODULES.flatMap((m) => {
+      const level = (levels as Record<string, string | undefined>)[m];
+      return level ? levelOverrides(m, level) : [];
+    });
+    return capOverrides.length ? { capOverrides } : {};
   }
 
   /**
@@ -63,13 +78,14 @@ export class UsersService {
       warehouseIds: input.warehouseIds,
       restrictModules: mods?.restrictModules ?? false,
       moduleAccess: mods?.moduleAccess ?? [],
+      ...this.levelFields(input.role, input.moduleLevels),
     });
   }
 
   async update(id: string, input: UpdateUserInput): Promise<unknown> {
     if (!(await this.users.exists(id))) throw new NotFoundError('User', id);
 
-    const { warehouseIds, email, password, modules, ...rest } = input;
+    const { warehouseIds, email, password, modules, moduleLevels, ...rest } = input;
     const role = rest.role ?? (await this.users.findRole(id)) ?? '';
     const mods = await this.moduleFields(role, modules);
     // Promoting someone to owner drops any restriction they had.
@@ -88,6 +104,7 @@ export class UsersService {
         email: email === undefined ? undefined : email.toLowerCase(),
         ...(passwordHash ? { passwordHash } : {}),
         ...(mods ?? clear ?? {}),
+        ...this.levelFields(role, moduleLevels),
       },
       warehouseIds,
     );

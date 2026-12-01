@@ -8,7 +8,9 @@ import {
   type RoleId,
   ROLE_PERMS,
   effectiveCapabilities,
+  expenseLevelOf,
   hasPermission,
+  levelOverrides,
 } from './permissions';
 
 /**
@@ -33,6 +35,7 @@ const MATRIX: Record<CapabilityId, Record<RoleId, boolean>> = {
   'po.manage':                 { owner: true, admin: true, manager: true, stockkeeper: false, cashier: false, viewer: false },
   'expenses.view':             { owner: true, admin: true, manager: true, stockkeeper: false, cashier: false, viewer: true },
   'expenses.viewAll':          { owner: true, admin: true, manager: false, stockkeeper: false, cashier: false, viewer: false },
+  'expenses.approve':          { owner: true, admin: false, manager: false, stockkeeper: false, cashier: false, viewer: false },
   'expenses.create':           { owner: true, admin: true, manager: true, stockkeeper: false, cashier: false, viewer: false },
   'expenses.edit':             { owner: true, admin: true, manager: true, stockkeeper: false, cashier: false, viewer: false },
   'expenses.delete':           { owner: true, admin: true, manager: false, stockkeeper: false, cashier: false, viewer: false },
@@ -144,3 +147,40 @@ describe('expenses capabilities', () => {
     expect(ROLE_PERMS.cashier.has('expenses.view')).toBe(false);
   });
 });
+
+describe('per-service levels (expenses)', () => {
+  const apply = (role: RoleId, level: string) => ({
+    role,
+    overrides: Object.fromEntries(levelOverrides('expenses', level).map((o) => [o.capId, o.granted])),
+  });
+
+  it('employee: can capture own expenses but neither sees all nor approves — even on a viewer role', () => {
+    const u = apply('viewer', 'employee');
+    expect(hasPermission(u, 'expenses.create')).toBe(true);
+    expect(hasPermission(u, 'expenses.viewAll')).toBe(false);
+    expect(hasPermission(u, 'expenses.approve')).toBe(false);
+    expect(expenseLevelOf(u)).toBe('employee');
+  });
+
+  it('employee level also removes viewAll from an admin (explicit deny wins over the role default)', () => {
+    const u = apply('admin', 'employee');
+    expect(hasPermission(u, 'expenses.viewAll')).toBe(false);
+  });
+
+  it('approver: sees all and approves, on any role', () => {
+    const u = apply('cashier', 'approver');
+    expect(hasPermission(u, 'expenses.viewAll')).toBe(true);
+    expect(hasPermission(u, 'expenses.approve')).toBe(true);
+    expect(expenseLevelOf(u)).toBe('approver');
+  });
+
+  it('level is derived from capabilities: no override on a cashier → no level', () => {
+    expect(expenseLevelOf({ role: 'cashier', overrides: {} })).toBeNull();
+    expect(expenseLevelOf({ role: 'owner', overrides: {} })).toBe('approver');
+  });
+
+  it('unknown level → no overrides', () => {
+    expect(levelOverrides('expenses', 'god')).toEqual([]);
+  });
+});
+

@@ -128,6 +128,7 @@ export class KyselyUsersRepository extends UsersRepository {
           .values(data.warehouseIds.map((warehouseId) => ({ business_id: businessId, userId: id, warehouseId })))
           .execute();
       }
+      await this.writeOverrides(q, id, data.capOverrides);
     });
     return this.safeById(id);
   }
@@ -164,8 +165,34 @@ export class KyselyUsersRepository extends UsersRepository {
         .where('business_id', '=', businessId)
         .where('id', '=', id)
         .execute();
+      if (await this.writeOverrides(q, id, data.capOverrides)) {
+        // Granted capabilities changed: invalidate outstanding tokens so the new level applies at once.
+        await q
+          .updateTable('app_auth.users')
+          .set((eb) => ({ tokenVersion: eb('tokenVersion', '+', 1) }))
+          .where('business_id', '=', businessId)
+          .where('id', '=', id)
+          .execute();
+      }
     });
     return this.safeById(id);
+  }
+
+  /** Upsert capability overrides for a user; true when anything was written. */
+  private async writeOverrides(
+    q: Pick<Db['q'], 'insertInto'>,
+    userId: string,
+    overrides: { capId: string; granted: boolean }[] | undefined,
+  ): Promise<boolean> {
+    if (!overrides?.length) return false;
+    for (const o of overrides) {
+      await q
+        .insertInto('app_auth.user_overrides')
+        .values({ business_id: this.db.businessId, userId, capId: o.capId, granted: o.granted })
+        .onConflict((oc) => oc.columns(['userId', 'capId']).doUpdateSet({ granted: o.granted }))
+        .execute();
+    }
+    return true;
   }
 
   async softDelete(id: string): Promise<void> {

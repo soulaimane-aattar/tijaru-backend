@@ -15,6 +15,13 @@ export interface CreateUserData {
   warehouseIds: string[];
   restrictModules: boolean;
   moduleAccess: string[];
+  /** Capability overrides realising the per-service levels chosen at invitation. */
+  capOverrides?: CapOverride[];
+}
+
+export interface CapOverride {
+  capId: string;
+  granted: boolean;
 }
 
 export interface UpdateUserData {
@@ -26,6 +33,7 @@ export interface UpdateUserData {
   active?: boolean | undefined;
   restrictModules?: boolean | undefined;
   moduleAccess?: string[] | undefined;
+  capOverrides?: CapOverride[] | undefined;
 }
 
 export abstract class UsersRepository {

@@ -86,3 +86,49 @@ describe('UsersService module access', () => {
     );
   });
 });
+
+describe('UsersService per-service levels (expenses)', () => {
+  const caps = (r: jest.Mocked<UsersRepository>, call: 'create' | 'update') =>
+    Object.fromEntries(((r[call].mock.calls[0]![call === 'create' ? 0 : 1] as { capOverrides?: { capId: string; granted: boolean }[] }).capOverrides ?? []).map((o) => [o.capId, o.granted]));
+
+  it('invite as employee: capture own expenses, no viewAll, no approve', async () => {
+    const r = repo();
+    await svc(r).create({ ...base, moduleLevels: { expenses: 'employee' } });
+    expect(caps(r, 'create')).toMatchObject({ 'expenses.create': true, 'expenses.viewAll': false, 'expenses.approve': false });
+  });
+
+  it('invite as approver: sees all and approves', async () => {
+    const r = repo();
+    await svc(r).create({ ...base, moduleLevels: { expenses: 'approver' } });
+    expect(caps(r, 'create')).toMatchObject({ 'expenses.viewAll': true, 'expenses.approve': true });
+  });
+
+  it('no level chosen → no overrides written (role defaults apply)', async () => {
+    const r = repo();
+    await svc(r).create(base);
+    expect((r.create.mock.calls[0]![0] as { capOverrides?: unknown }).capOverrides).toBeUndefined();
+  });
+
+  it('an owner cannot be given a level (owners always have everything)', async () => {
+    const r = repo();
+    await expect(svc(r).create({ ...base, role: 'owner', moduleLevels: { expenses: 'employee' } })).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'owner_unrestricted' }),
+    });
+    expect(r.create).not.toHaveBeenCalled();
+  });
+
+  it('update: changes the level of an existing user', async () => {
+    const r = repo();
+    await svc(r).update('u1', { moduleLevels: { expenses: 'approver' } });
+    expect(caps(r, 'update')).toMatchObject({ 'expenses.approve': true });
+  });
+
+  it('get: exposes the derived level so the edit form can pre-select it', async () => {
+    const r = repo();
+    (r as unknown as { findDetail: jest.Mock }).findDetail = jest.fn().mockResolvedValue({
+      id: 'u1', role: 'cashier', overrides: [{ capId: 'expenses.approve', granted: true }, { capId: 'expenses.create', granted: true }],
+    });
+    await expect(svc(r).get('u1')).resolves.toMatchObject({ moduleLevels: { expenses: 'approver' } });
+  });
+});
+

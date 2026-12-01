@@ -45,6 +45,7 @@ export const CAPABILITY_IDS = [
   'po.manage',
   'expenses.view',
   'expenses.viewAll',
+  'expenses.approve',
   'expenses.create',
   'expenses.edit',
   'expenses.delete',
@@ -101,6 +102,7 @@ export const CAPABILITIES: Record<CapabilityId, CapabilityMeta> = {
   'po.manage': { id: 'po.manage', domain: 'achats', labelFr: 'Bons de commande' },
   'expenses.view': { id: 'expenses.view', domain: 'expenses', labelFr: 'Voir ses dépenses' },
   'expenses.viewAll': { id: 'expenses.viewAll', domain: 'expenses', labelFr: 'Voir toutes les dépenses' },
+  'expenses.approve': { id: 'expenses.approve', domain: 'expenses', labelFr: 'Valider / rejeter les dépenses' },
   'expenses.create': { id: 'expenses.create', domain: 'expenses', labelFr: 'Créer dépenses' },
   'expenses.edit': { id: 'expenses.edit', domain: 'expenses', labelFr: 'Modifier dépenses' },
   'expenses.delete': { id: 'expenses.delete', domain: 'expenses', labelFr: 'Supprimer dépenses' },
@@ -215,4 +217,45 @@ export function hasPermission(user: PermissionSubject | null | undefined, cap: C
 /** Effective capability set for a user (role + overrides applied). */
 export function effectiveCapabilities(user: PermissionSubject): CapabilityId[] {
   return CAPABILITY_IDS.filter((cap) => hasPermission(user, cap));
+}
+
+// ─── Per-service access levels ──────────────────────────────────────────────
+// A level is a bundle of capability overrides applied to one user (stored in
+// `app_auth.user_overrides`), not a second permission model. Modelled on Odoo's
+// hr_expense groups: Employee (own records only) vs Approver (sees all, validates).
+
+export const MODULE_LEVEL_DEFS = {
+  expenses: {
+    employee: {
+      grant: ['expenses.view', 'expenses.create', 'expenses.edit', 'expenses.delete'],
+      deny: ['expenses.viewAll', 'expenses.approve'],
+    },
+    approver: {
+      grant: ['expenses.view', 'expenses.viewAll', 'expenses.create', 'expenses.edit', 'expenses.delete', 'expenses.approve'],
+      deny: [],
+    },
+  },
+} as const satisfies Record<string, Record<string, { grant: readonly CapabilityId[]; deny: readonly CapabilityId[] }>>;
+
+export type LeveledModule = keyof typeof MODULE_LEVEL_DEFS;
+export const LEVELED_MODULES = Object.keys(MODULE_LEVEL_DEFS) as LeveledModule[];
+export const EXPENSE_LEVELS = ['employee', 'approver'] as const;
+export type ExpenseLevel = (typeof EXPENSE_LEVELS)[number];
+export type ModuleLevels = { expenses?: ExpenseLevel | undefined };
+
+/** Capability overrides that realise `level` of `module` for a user. */
+export function levelOverrides(module: LeveledModule, level: string): { capId: CapabilityId; granted: boolean }[] {
+  const def = (MODULE_LEVEL_DEFS[module] as Record<string, { grant: readonly CapabilityId[]; deny: readonly CapabilityId[] }>)[level];
+  if (!def) return [];
+  return [
+    ...def.grant.map((capId) => ({ capId, granted: true })),
+    ...def.deny.map((capId) => ({ capId, granted: false })),
+  ];
+}
+
+/** Level shown in the UI: derived from effective capabilities, so it can never drift from what the user can do. */
+export function expenseLevelOf(user: PermissionSubject): ExpenseLevel | null {
+  if (hasPermission(user, 'expenses.approve')) return 'approver';
+  if (hasPermission(user, 'expenses.create')) return 'employee';
+  return null;
 }
