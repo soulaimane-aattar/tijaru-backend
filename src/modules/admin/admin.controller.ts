@@ -31,6 +31,8 @@ import {
   PatchRoleSchema,
   type PatchSecurityPolicyInput,
   PatchSecurityPolicySchema,
+  type UpdateBusinessProfileInput,
+  UpdateBusinessProfileSchema,
   type SetBonsAllowDateInput,
   SetBonsAllowDateSchema,
   type SetMultiWarehouseInput,
@@ -58,6 +60,22 @@ export class AdminController {
   }
 
   // ─── VAT rates / multi-stock (read-only; toggled by platform admin) ──────
+
+  // ─── Business legal identity (ICE / IF / RC / Patente / CNSS / address) ────
+
+  @Get('business-profile')
+  @RequireCap('settings.manage')
+  getProfile(): Promise<unknown> {
+    return this.settings.getProfile();
+  }
+
+  @Patch('business-profile')
+  @RequireCap('settings.manage')
+  updateProfile(
+    @Body(new ZodValidationPipe(UpdateBusinessProfileSchema)) body: UpdateBusinessProfileInput,
+  ): Promise<unknown> {
+    return this.settings.updateProfile(body);
+  }
 
   @Get('vat-rates')
   @RequireCap('settings.manage')
