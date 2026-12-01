@@ -1,0 +1,229 @@
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
+import { ValidationPipe, VersioningType, type INestApplication } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import { Pool } from 'pg';
+
+import { AppModule } from '../src/app.module';
+
+import { closeTestDb, testDb } from './helpers/db';
+import { api, bearer, DEMO_PASSWORD, login, seedFresh } from './helpers/test-app';
+
+const expense = (over: Record<string, unknown> = {}) => ({
+  date: '2026-12-01',
+  amount: 120,
+  category: 'other',
+  merchantName: 'Shell',
+  paymentMethod: 'cash',
+  ...over,
+});
+
+/** Odoo hr_expense-style approval flow, end to end: real roles, real RLS, real Postgres. */
+describe('Expense approval (e2e)', () => {
+  let app: INestApplication;
+  let owner: string;
+  let employee: string;
+  let employee2: string;
+  let approver: string;
+  const users: Record<string, string> = {};
+
+  const invite = async (name: string, role: string, level: 'employee' | 'approver') => {
+    const email = `${name}@approval.test`;
+    const res = await api(app)
+      .post('/api/v1/users')
+      .set(bearer(owner))
+      .send({ name, email, password: DEMO_PASSWORD, role, warehouseIds: [], moduleLevels: { expenses: level } })
+      .expect(201);
+    users[name] = res.body.id;
+    return (await login(app, email)).accessToken;
+  };
+  const create = async (token: string, over: Record<string, unknown> = {}) =>
+    (await api(app).post('/api/v1/expenses').set(bearer(token)).send(expense(over)).expect(201)).body as { id: string; status: string };
+  const get = async (token: string, id: string) => (await api(app).get(`/api/v1/expenses/${id}`).set(bearer(token)).expect(200)).body;
+
+  beforeAll(async () => {
+    process.env.UPLOADS_DIR = mkdtempSync(join(tmpdir(), 'tijaru-e2e-uploads-'));
+    await seedFresh();
+    const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+    app = moduleRef.createNestApplication({ logger: false });
+    app.setGlobalPrefix('api');
+    app.enableVersioning({ type: VersioningType.URI, defaultVersion: '1' });
+    app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
+    await app.init();
+    await app.listen(0, '127.0.0.1');
+    owner = (await login(app, 'owner')).accessToken;
+    // A cashier/manager have no expense access by default: the per-service level is what gives it.
+    employee = await invite('emma', 'cashier', 'employee');
+    employee2 = await invite('ethan', 'cashier', 'employee');
+    approver = await invite('amal', 'manager', 'approver');
+  });
+
+  afterAll(async () => {
+    await closeTestDb();
+    await app.close();
+  });
+
+  describe('per-service level at invitation', () => {
+    it('GET /users/:id exposes the derived level', async () => {
+      const u = (await api(app).get(`/api/v1/users/${users.emma}`).set(bearer(owner)).expect(200)).body;
+      expect(u.moduleLevels).toEqual({ expenses: 'employee' });
+      const a = (await api(app).get(`/api/v1/users/${users.amal}`).set(bearer(owner)).expect(200)).body;
+      expect(a.moduleLevels).toEqual({ expenses: 'approver' });
+    });
+
+    it('the level is stored as capability overrides (no second permission model)', async () => {
+      const rows = await testDb.selectFrom('app_auth.user_overrides').select(['capId', 'granted']).where('userId', '=', users.amal!).execute();
+      expect(Object.fromEntries(rows.map((r) => [r.capId, r.granted]))).toMatchObject({ 'expenses.approve': true, 'expenses.viewAll': true });
+    });
+
+    it('an owner cannot be given a level', async () => {
+      await api(app)
+        .post('/api/v1/users')
+        .set(bearer(owner))
+        .send({ name: 'x', email: 'x@approval.test', password: DEMO_PASSWORD, role: 'owner', moduleLevels: { expenses: 'employee' } })
+        .expect(422);
+    });
+  });
+
+  describe('workflow', () => {
+    it('employee expense is submitted; the owner sees who created it; other employees cannot see it', async () => {
+      const e = await create(employee);
+      expect(e.status).toBe('submitted');
+      const asOwner = await get(owner, e.id);
+      expect(asOwner.createdBy.name).toBe('emma');
+      await api(app).get(`/api/v1/expenses/${e.id}`).set(bearer(employee2)).expect(404);
+      await api(app).get(`/api/v1/expenses/${e.id}/history`).set(bearer(employee2)).expect(404);
+      const mine = (await api(app).get('/api/v1/expenses').set(bearer(employee)).expect(200)).body as { id: string; createdById: string }[];
+      expect(mine.length).toBeGreaterThan(0);
+      expect(mine.every((r) => r.createdById === users.emma)).toBe(true);
+      const all = (await api(app).get('/api/v1/expenses').set(bearer(owner)).expect(200)).body as { id: string }[];
+      expect(all.some((r) => r.id === e.id)).toBe(true);
+    });
+
+    it('an employee cannot approve (403); an approver approves and is recorded as the decider', async () => {
+      const e = await create(employee);
+      await api(app).post(`/api/v1/expenses/${e.id}/approve`).set(bearer(employee)).expect(403);
+      const done = (await api(app).post(`/api/v1/expenses/${e.id}/approve`).set(bearer(approver)).expect(200)).body;
+      expect(done.status).toBe('approved');
+      expect(done.decidedBy.name).toBe('amal');
+      const hist = (await api(app).get(`/api/v1/expenses/${e.id}/history`).set(bearer(owner)).expect(200)).body as { action: string; actor: { name: string } }[];
+      expect(hist.map((h) => `${h.action}:${h.actor.name}`)).toEqual(['created:emma', 'submitted:emma', 'approved:amal']);
+    });
+
+    it('a non-owner approver cannot approve or refuse their own expense; the owner does', async () => {
+      const e = await create(approver);
+      expect(e.status).toBe('submitted');
+      await api(app).post(`/api/v1/expenses/${e.id}/approve`).set(bearer(approver)).expect(403);
+      await api(app).post(`/api/v1/expenses/${e.id}/refuse`).set(bearer(approver)).send({ reason: 'trop cher' }).expect(403);
+      expect((await api(app).post(`/api/v1/expenses/${e.id}/approve`).set(bearer(owner)).expect(200)).body.status).toBe('approved');
+    });
+
+    it('the owner’s own expense is auto-approved and the history says so', async () => {
+      const e = await create(owner);
+      expect(e.status).toBe('approved');
+      const hist = (await api(app).get(`/api/v1/expenses/${e.id}/history`).set(bearer(owner)).expect(200)).body as { action: string }[];
+      expect(hist.map((h) => h.action)).toEqual(['created', 'auto_approved']);
+    });
+
+    it('refuse needs a reason; the employee sees it, recalls, fixes the draft and resubmits', async () => {
+      const e = await create(employee, { amount: 50 });
+      await api(app).post(`/api/v1/expenses/${e.id}/refuse`).set(bearer(owner)).send({}).expect(400);
+      await api(app).post(`/api/v1/expenses/${e.id}/refuse`).set(bearer(owner)).send({ reason: 'ab' }).expect(400);
+      const refused = (await api(app).post(`/api/v1/expenses/${e.id}/refuse`).set(bearer(owner)).send({ reason: 'Justificatif illisible' }).expect(200)).body;
+      expect(refused).toMatchObject({ status: 'refused', refuseReason: 'Justificatif illisible' });
+      expect((await get(employee, e.id)).refuseReason).toBe('Justificatif illisible');
+
+      await api(app).patch(`/api/v1/expenses/${e.id}`).set(bearer(employee)).send({ amount: 55 }).expect(409); // locked until reset
+      await api(app).post(`/api/v1/expenses/${e.id}/reset`).set(bearer(employee)).expect(200);
+      const fixed = (await api(app).patch(`/api/v1/expenses/${e.id}`).set(bearer(employee)).send({ amount: 55 }).expect(200)).body;
+      expect(fixed).toMatchObject({ status: 'draft', refuseReason: null });
+      expect((await api(app).post(`/api/v1/expenses/${e.id}/submit`).set(bearer(employee)).expect(200)).body.status).toBe('submitted');
+
+      const hist = (await api(app).get(`/api/v1/expenses/${e.id}/history`).set(bearer(owner)).expect(200)).body as { action: string; detail: Record<string, unknown> }[];
+      expect(hist.map((h) => h.action)).toEqual(['created', 'submitted', 'refused', 'reset', 'updated', 'submitted']);
+      expect((hist.find((h) => h.action === 'updated')!.detail.changes as { amount: { to: number } }).amount.to).toBe(55);
+      expect(hist.find((h) => h.action === 'refused')!.detail.reason).toBe('Justificatif illisible');
+    });
+
+    it('approved expenses are locked: no edit, no delete; only an approver can reopen (not an employee)', async () => {
+      const e = await create(employee);
+      await api(app).post(`/api/v1/expenses/${e.id}/approve`).set(bearer(owner)).expect(200);
+      await api(app).patch(`/api/v1/expenses/${e.id}`).set(bearer(owner)).send({ amount: 1 }).expect(409);
+      await api(app).delete(`/api/v1/expenses/${e.id}`).set(bearer(employee)).expect(409);
+      await api(app).post(`/api/v1/expenses/${e.id}/reset`).set(bearer(employee)).expect(403);
+      await api(app).post(`/api/v1/expenses/${e.id}/reset`).set(bearer(approver)).expect(200);
+    });
+
+    it('an approver cannot rewrite or delete someone else’s draft; the creator and the owner can', async () => {
+      const e = await create(employee, { draft: true });
+      expect(e.status).toBe('draft');
+      await api(app).patch(`/api/v1/expenses/${e.id}`).set(bearer(approver)).send({ note: 'x' }).expect(403);
+      await api(app).delete(`/api/v1/expenses/${e.id}`).set(bearer(approver)).expect(403);
+      await api(app).patch(`/api/v1/expenses/${e.id}`).set(bearer(owner)).send({ note: 'ok' }).expect(200);
+      await api(app).delete(`/api/v1/expenses/${e.id}`).set(bearer(employee)).expect(204);
+    });
+
+    it('two approvers deciding at once: exactly one wins, the other gets 409', async () => {
+      const e = await create(employee);
+      const [a, b] = await Promise.all([
+        api(app).post(`/api/v1/expenses/${e.id}/approve`).set(bearer(owner)),
+        api(app).post(`/api/v1/expenses/${e.id}/refuse`).set(bearer(approver)).send({ reason: 'non conforme' }),
+      ]);
+      expect([a.status, b.status].sort()).toEqual([200, 409]);
+      const events = await testDb.selectFrom('app.expense_events').select('action').where('expense_id', '=', e.id).execute();
+      expect(events.filter((x) => x.action === 'approved' || x.action === 'refused')).toHaveLength(1);
+    });
+  });
+
+  describe('totals, reports and the audit journal', () => {
+    it('summary counts approved spend only and reports what is pending', async () => {
+      const before = (await api(app).get('/api/v1/expenses/summary').set(bearer(owner)).expect(200)).body;
+      const e = await create(employee, { amount: 1000 });
+      const during = (await api(app).get('/api/v1/expenses/summary').set(bearer(owner)).expect(200)).body;
+      expect(during.total).toBe(before.total);
+      expect(during.pending.count).toBe(before.pending.count + 1);
+      expect(during.pending.total).toBe(before.pending.total + 1000);
+      await api(app).post(`/api/v1/expenses/${e.id}/approve`).set(bearer(owner)).expect(200);
+      const after = (await api(app).get('/api/v1/expenses/summary').set(bearer(owner)).expect(200)).body;
+      expect(after.total).toBe(before.total + 1000);
+      expect(after.pending.count).toBe(before.pending.count);
+    });
+
+    it('an employee’s summary is scoped to their own expenses', async () => {
+      const mine = (await api(app).get('/api/v1/expenses/summary').set(bearer(employee2)).expect(200)).body;
+      expect(mine.total + mine.pending.total).toBe(0); // ethan never created anything
+    });
+
+    it('the company-wide report needs expenses.viewAll (employees get 403, the owner a PDF)', async () => {
+      await api(app).get('/api/v1/expenses/report?month=2026-12').set(bearer(employee)).expect(403);
+      await api(app).get('/api/v1/expenses/report?month=2026-12').set(bearer(owner)).expect(200);
+    });
+
+    it('every action also lands in the global activity journal with its actor', async () => {
+      const rows = await testDb.selectFrom('app.activities').select(['action', 'userId']).where('action', 'like', 'expense.%').execute();
+      expect(rows.some((r) => r.action === 'expense.approved' && r.userId === users.amal)).toBe(true);
+      expect(rows.some((r) => r.action === 'expense.created' && r.userId === users.emma)).toBe(true);
+    });
+
+    it('history is append-only at the database level (even for a compromised app role)', async () => {
+      const pool = new Pool({ connectionString: process.env.DATABASE_URL_APP?.replace(/\?schema=.*$/, '') });
+      try {
+        await expect(pool.query("UPDATE app.expense_events SET action = 'approved'")).rejects.toThrow(/permission denied/);
+        await expect(pool.query('DELETE FROM app.expense_events')).rejects.toThrow(/permission denied/);
+      } finally {
+        await pool.end();
+      }
+    });
+  });
+
+  describe('clearing a level', () => {
+    it('"default" removes the overrides, so the role defaults apply again', async () => {
+      await api(app).patch(`/api/v1/users/${users.emma}`).set(bearer(owner)).send({ moduleLevels: { expenses: 'default' } }).expect(200);
+      const u = (await api(app).get(`/api/v1/users/${users.emma}`).set(bearer(owner)).expect(200)).body;
+      expect(u.moduleLevels.expenses).toBeNull(); // a cashier has no expense access by role
+    });
+  });
+});

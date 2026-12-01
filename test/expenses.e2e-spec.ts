@@ -186,13 +186,21 @@ describe('Expenses (e2e)', () => {
       expect(res.body.every((e: { category: string }) => e.category === 'rent')).toBe(true);
     });
 
-    it('updates an expense', async () => {
+    it('updates an expense (an owner expense is auto-approved, so it is locked until reset to draft)', async () => {
+      await api(app)
+        .patch(`/api/v1/expenses/${expenseWithReceiptId}`)
+        .set(bearer(ownerToken))
+        .send({ note: 'locked' })
+        .expect(409);
+      await api(app).post(`/api/v1/expenses/${expenseWithReceiptId}/reset`).set(bearer(ownerToken)).expect(200);
       const res = await api(app)
         .patch(`/api/v1/expenses/${expenseWithReceiptId}`)
         .set(bearer(ownerToken))
         .send({ note: 'Fournitures bureau' })
         .expect(200);
       expect(res.body.note).toBe('Fournitures bureau');
+      // Back to approved (owner's own expense is auto-approved on submit): reports only count approved spend.
+      await api(app).post(`/api/v1/expenses/${expenseWithReceiptId}/submit`).set(bearer(ownerToken)).expect(200);
     });
 
     it('denies a cashier listing expenses (no expenses.view)', async () => {
@@ -294,7 +302,9 @@ describe('Expenses (e2e)', () => {
   });
 
   describe('DELETE /expenses/:id', () => {
-    it('deletes the expense', async () => {
+    it('deletes the expense (approved ones are locked: 409 until reset to draft)', async () => {
+      await api(app).delete(`/api/v1/expenses/${expenseWithReceiptId}`).set(bearer(ownerToken)).expect(409);
+      await api(app).post(`/api/v1/expenses/${expenseWithReceiptId}/reset`).set(bearer(ownerToken)).expect(200);
       await api(app)
         .delete(`/api/v1/expenses/${expenseWithReceiptId}`)
         .set(bearer(ownerToken))
