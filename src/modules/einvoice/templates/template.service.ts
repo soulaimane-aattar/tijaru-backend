@@ -38,6 +38,7 @@ export class TemplateService {
       ...(overrides.rib !== undefined ? { rib: overrides.rib } : {}),
       colors: { ...((saved?.colors as object) ?? {}), ...(overrides.colors ?? {}) },
       show: { ...((saved?.show as object) ?? {}), ...(overrides.show ?? {}) },
+      style: { ...((saved?.style as object) ?? {}), ...(overrides.style ?? {}) },
     });
   }
 
@@ -54,6 +55,7 @@ export class TemplateService {
       rib: input.rib !== undefined ? input.rib : (saved?.rib ?? null),
       colors: JSON.stringify({ ...((saved?.colors as object) ?? {}), ...(input.colors ?? {}) }),
       show: JSON.stringify({ ...((saved?.show as object) ?? {}), ...(input.show ?? {}) }),
+      style: JSON.stringify({ ...((saved?.style as object) ?? {}), ...(input.style ?? {}) }),
     };
     await this.db.q
       .insertInto('app.invoice_templates')

@@ -2,7 +2,7 @@ import type { SellerSnapshot } from '../../invoices/domain/invoices.repository';
 
 import { InvoicePdfService, money, type PdfInput } from './invoice-pdf.service';
 import { mockInvoice } from './mock-invoice';
-import { resolveTemplate } from './template.schema';
+import { PRESET_IDS, PRESETS, resolveTemplate, STYLE_RANGES, type StyleNumKey } from './template.schema';
 
 const seller: SellerSnapshot = { name: 'ACME SARL', ice: '001512345000078', ifNum: '12345678', rc: '55555', patente: '98765', cnss: null, address: '1 rue X', city: 'Casablanca', phone: '0522000000', country: 'MA' };
 const URL = 'https://tijaru.com';
@@ -77,5 +77,22 @@ describe('InvoicePdfService', () => {
     const weird = { ...m.invoice, lines: [{ ...m.invoice.lines[0]!, label: 'A & B <"x"> (y) \\ z' }] };
     const pdf = await render(input({ invoice: weird }, { colors: { primary: '#FFFF00', headText: '#FFFFFF', tableHead: '#222222', tableHeadText: '#333333' } }));
     expect(pdf).toContain('%PDF-');
+  });
+
+  it.each([...PRESET_IDS])('renders with preset %s (page bg, info bg, borders, footer colours)', async (preset) => {
+    const pdf = await render(input({}, { preset, colors: { ...PRESETS[preset], bg: '#FAF5E6', infoBg: '#EEEEEE', footerBg: '#222222', footerFg: '#333333' }, style: { borderWidth: 1 }, footer_text: 'Merci' } as never));
+    expect(pdf).toContain('FA-0000-0001');
+    expect(pdf).toContain('tijaru.com');
+  });
+
+  it('every style knob at both extremes still renders and keeps the brand + totals', async () => {
+    for (const edge of [0, 1] as const) {
+      const style = Object.fromEntries((Object.keys(STYLE_RANGES) as StyleNumKey[]).map((k) => [k, STYLE_RANGES[k][edge]]));
+      for (const align of ['left', 'center', 'right'] as const) {
+        const pdf = await render(input({}, { style: { ...style, cellAlign: align, headAlign: align } }));
+        expect(pdf).toContain('tijaru.com');
+        expect(pdf).toContain('Total TTC');
+      }
+    }
   });
 });

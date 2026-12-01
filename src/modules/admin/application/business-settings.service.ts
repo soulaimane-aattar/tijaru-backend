@@ -1,11 +1,24 @@
 import { Injectable } from '@nestjs/common';
 
-import { DomainError, ValidationError } from '../../../common/errors';
+import { ConflictError, DomainError, ValidationError } from '../../../common/errors';
 import { LocalStorageService } from '../../../common/storage/local-storage.service';
 import { TenantContext } from '../../../common/tenant/tenant-context';
 import { Db } from '../../../database';
+import type { UpdateBusinessProfileInput } from '../dto/admin.dto';
 
 const ALLOWED_VAT = [0, 7, 10, 14, 20] as const;
+
+export type BusinessProfile = {
+  name: string;
+  address: string | null;
+  city: string | null;
+  phone: string | null;
+  ice: string | null;
+  ifNum: string | null;
+  rc: string | null;
+  patente: string | null;
+  cnss: string | null;
+};
 
 @Injectable()
 export class BusinessSettingsService {
@@ -27,6 +40,31 @@ export class BusinessSettingsService {
       .select(col)
       .where('id', '=', this.businessId())
       .executeTakeFirst();
+  }
+
+  async getProfile(): Promise<BusinessProfile> {
+    const b = await this.db.q
+      .selectFrom('app.businesses')
+      .select(['name', 'address', 'city', 'phone', 'ice', 'if_num', 'rc', 'patente', 'cnss'])
+      .where('id', '=', this.businessId())
+      .executeTakeFirst();
+    if (!b) throw new DomainError('not_found', 'Business not found', 404);
+    return { name: b.name, address: b.address, city: b.city, phone: b.phone, ice: b.ice, ifNum: b.if_num, rc: b.rc, patente: b.patente, cnss: b.cnss };
+  }
+
+  async updateProfile(input: UpdateBusinessProfileInput): Promise<BusinessProfile> {
+    const { ifNum, ...rest } = input;
+    const patch = { ...rest, ...(ifNum !== undefined ? { if_num: ifNum } : {}) };
+    if (Object.keys(patch).length > 0) {
+      try {
+        await this.db.q.updateTable('app.businesses').set(patch).where('id', '=', this.businessId()).execute();
+      } catch (e) {
+        // businesses_ice_key is a global unique index: one ICE = one company.
+        if ((e as { code?: string }).code === '23505') throw new ConflictError('This ICE is already registered');
+        throw e;
+      }
+    }
+    return this.getProfile();
   }
 
   async getVatRates(): Promise<{ enabledVatRates: number[]; allowed: readonly number[] }> {

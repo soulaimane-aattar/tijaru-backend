@@ -42,3 +42,19 @@ export const PatchSecurityPolicySchema = z
   })
   .partial();
 export type PatchSecurityPolicyInput = z.infer<typeof PatchSecurityPolicySchema>;
+
+/** The business's own legal identity (printed on invoices; required to issue — ICE + IF). null clears a field. */
+export const UpdateBusinessProfileSchema = z
+  .object({
+    address: z.string().trim().max(200).nullable(),
+    city: z.string().trim().max(80).nullable(),
+    phone: z.string().trim().max(40).nullable(),
+    ice: z.string().regex(/^\d{15}$/, 'ICE must be 15 digits').nullable(),
+    ifNum: z.string().regex(/^\d{7,8}$/, 'IF must be 7 or 8 digits').nullable(),
+    rc: z.string().trim().max(40).nullable(),
+    patente: z.string().trim().max(40).nullable(),
+    cnss: z.string().trim().max(40).nullable(),
+  })
+  .partial()
+  .strict();
+export type UpdateBusinessProfileInput = z.infer<typeof UpdateBusinessProfileSchema>;

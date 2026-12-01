@@ -18,7 +18,7 @@ import { localDay } from '../../invoices/domain/seal';
 
 import { InvoicePdfService } from './invoice-pdf.service';
 import { mockInvoice } from './mock-invoice';
-import { InvoiceTemplateSchema, type InvoiceTemplateInput } from './template.schema';
+import { InvoiceTemplateSchema, presetCatalog, type InvoiceTemplateInput } from './template.schema';
 import { TemplateService } from './template.service';
 
 const pdf = (res: Response, buf: Buffer, name: string): void => {
@@ -56,6 +56,12 @@ export class TemplateController {
   @RequireCap('settings.manage')
   get(): Promise<unknown> {
     return this.templates.get(this.bid());
+  }
+
+  @Get('invoice-template/presets')
+  @RequireCap('settings.manage')
+  presets(): unknown {
+    return presetCatalog();
   }
 
   @Put('invoice-template')
