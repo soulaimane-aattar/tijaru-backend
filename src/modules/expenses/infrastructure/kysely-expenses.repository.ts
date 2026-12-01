@@ -9,11 +9,15 @@ import {
   ExpensesRepository,
   type CreateExpenseData,
   type ExpenseDuplicate,
+  type ExpenseEvent,
+  type ExpenseEventAction,
   type ExpenseRef,
+  type ExpenseState,
   type ExpenseSummary,
   type UpdateExpenseData,
+  type WorkflowPatch,
 } from '../domain/expenses.repository';
-import type { ListExpensesQuery } from '../dto/expense.dto';
+import type { ExpenseStatus, ListExpensesQuery } from '../dto/expense.dto';
 
 type Q = SelectQueryBuilder<DB & { e: DB['app.expenses'] }, 'e', object>;
 
@@ -22,7 +26,9 @@ const compact = <T extends Record<string, unknown>>(obj: T): Partial<T> =>
   Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined)) as Partial<T>;
 
 /** camelCase API shape → snake_case columns (undefined values dropped). */
-const toCols = (d: UpdateExpenseData & { createdById?: string }): Record<string, unknown> =>
+const toCols = (
+  d: UpdateExpenseData & { createdById?: string; status?: string; submittedAt?: Date | undefined; decidedById?: string | undefined; decidedAt?: Date | undefined },
+): Record<string, unknown> =>
   compact({
     date: d.date,
     amount: d.amount,
@@ -38,6 +44,10 @@ const toCols = (d: UpdateExpenseData & { createdById?: string }): Record<string,
     ocr_status: d.ocrStatus as never,
     ocr_raw: d.ocrRaw === undefined ? undefined : (JSON.stringify(d.ocrRaw) as never),
     created_by_id: d.createdById,
+    status: d.status,
+    submitted_at: d.submittedAt,
+    decided_by_id: d.decidedById,
+    decided_at: d.decidedAt,
   });
 
 @Injectable()
@@ -60,6 +70,7 @@ export class KyselyExpensesRepository extends ExpensesRepository {
     }
     if (query.category) q = q.where('e.category', '=', query.category);
     if (query.createdById) q = q.where('e.created_by_id', '=', query.createdById);
+    if (query.status) q = q.where('e.status', '=', query.status);
     return q;
   }
 
@@ -84,6 +95,11 @@ export class KyselyExpensesRepository extends ExpensesRepository {
         'e.created_by_id as createdById',
         'e.created_at as createdAt',
         'e.updated_at as updatedAt',
+        'e.status',
+        'e.submitted_at as submittedAt',
+        'e.decided_by_id as decidedById',
+        'e.decided_at as decidedAt',
+        'e.refuse_reason as refuseReason',
       ])
       .select((eb) => [
         jsonObjectFrom(
@@ -98,6 +114,12 @@ export class KyselyExpensesRepository extends ExpensesRepository {
             .select(['u.id', 'u.name'])
             .whereRef('u.id', '=', 'e.created_by_id'),
         ).as('createdBy'),
+        jsonObjectFrom(
+          eb
+            .selectFrom('app_auth.users as d')
+            .select(['d.id', 'd.name'])
+            .whereRef('d.id', '=', 'e.decided_by_id'),
+        ).as('decidedBy'),
       ]);
   }
 
@@ -138,12 +160,102 @@ export class KyselyExpensesRepository extends ExpensesRepository {
   }
 
   async summary(query: ListExpensesQuery): Promise<ExpenseSummary> {
-    const rows = await this.filtered(query)
-      .select(['e.category', sql<string>`sum(e.amount)`.as('total')])
-      .groupBy('e.category')
-      .execute();
+    // Spend = approved only; the caller's own status filter is ignored here on purpose.
+    const base = { ...query };
+    delete base.status;
+    const [rows, pending] = await Promise.all([
+      this.filtered(base)
+        .where('e.status', '=', 'approved')
+        .select(['e.category', sql<string>`sum(e.amount)`.as('total')])
+        .groupBy('e.category')
+        .execute(),
+      this.filtered(base)
+        .where('e.status', '=', 'submitted')
+        .select([sql<string>`count(*)`.as('count'), sql<string>`coalesce(sum(e.amount), 0)`.as('total')])
+        .executeTakeFirst(),
+    ]);
     const byCategory = rows.map((r) => ({ category: r.category, total: Number(r.total ?? 0) }));
-    return { total: byCategory.reduce((s, r) => s + r.total, 0), byCategory };
+    return {
+      total: byCategory.reduce((s, r) => s + r.total, 0),
+      byCategory,
+      pending: { count: Number(pending?.count ?? 0), total: Number(pending?.total ?? 0) },
+    };
+  }
+
+  async findState(id: string): Promise<ExpenseState | null> {
+    const r = await this.db.q
+      .selectFrom('app.expenses')
+      .select(['id', 'created_by_id as createdById', 'status', 'receipt_path as receiptPath', 'amount', 'merchant_name as merchantName', 'category'])
+      .where('business_id', '=', this.db.businessId)
+      .where('id', '=', id)
+      .executeTakeFirst();
+    if (!r) return null;
+    return {
+      id: r.id,
+      createdById: r.createdById,
+      status: r.status as ExpenseStatus,
+      receiptPath: r.receiptPath,
+      amount: Number(r.amount),
+      label: r.merchantName ?? r.category,
+    };
+  }
+
+  async transition(id: string, from: ExpenseStatus[], patch: WorkflowPatch): Promise<number> {
+    const set = compact({
+      status: patch.status,
+      submitted_at: patch.submittedAt,
+      decided_by_id: patch.decidedById,
+      decided_at: patch.decidedAt,
+      refuse_reason: patch.refuseReason,
+    });
+    const r = await this.db.q
+      .updateTable('app.expenses')
+      .set({ ...set, updated_at: new Date() } as never)
+      .where('business_id', '=', this.db.businessId)
+      .where('id', '=', id)
+      .where('status', 'in', from)
+      .executeTakeFirst();
+    return Number(r.numUpdatedRows);
+  }
+
+  async addEvent(e: { expenseId: string; actorId: string; action: ExpenseEventAction; detail?: Record<string, unknown> }): Promise<void> {
+    await this.db.q
+      .insertInto('app.expense_events')
+      .values({
+        id: newId(),
+        business_id: this.db.businessId,
+        expense_id: e.expenseId,
+        actor_id: e.actorId,
+        action: e.action,
+        detail: JSON.stringify(e.detail ?? {}) as never,
+      })
+      .execute();
+  }
+
+  async listEvents(expenseId: string): Promise<ExpenseEvent[]> {
+    const rows = await this.db.q
+      .selectFrom('app.expense_events as ev')
+      .leftJoin('app_auth.users as u', 'u.id', 'ev.actor_id')
+      .select(['ev.id', 'ev.action', 'ev.detail', 'ev.created_at as createdAt', 'u.id as actorId', 'u.name as actorName'])
+      .where('ev.business_id', '=', this.db.businessId)
+      .where('ev.expense_id', '=', expenseId)
+      .orderBy('ev.created_at', 'asc')
+      .orderBy('ev.id', 'asc')
+      .execute();
+    return rows.map((r) => ({
+      id: r.id,
+      action: r.action as ExpenseEventAction,
+      detail: (r.detail ?? {}) as Record<string, unknown>,
+      createdAt: r.createdAt,
+      actor: r.actorId ? { id: r.actorId, name: r.actorName ?? '' } : null,
+    }));
+  }
+
+  async logActivity(a: { userId: string; action: string; desc: string; device?: string | undefined }): Promise<void> {
+    await this.db.q
+      .insertInto('app.activities')
+      .values({ id: newId(), business_id: this.db.businessId, userId: a.userId, action: a.action, desc: a.desc, device: a.device ?? null })
+      .execute();
   }
 
   async create(data: CreateExpenseData): Promise<unknown> {
@@ -185,6 +297,7 @@ export class KyselyExpensesRepository extends ExpensesRepository {
         'e.created_by_id as createdById',
         'e.created_at as createdAt',
         'e.updated_at as updatedAt',
+        'e.status',
       ])
       .executeTakeFirstOrThrow();
   }

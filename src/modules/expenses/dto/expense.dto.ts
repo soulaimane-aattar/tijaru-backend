@@ -2,6 +2,10 @@ import { z } from 'zod';
 
 export const PAYMENT_METHODS = ['cash', 'card', 'credit', 'split'] as const;
 
+/** Odoo hr_expense flow: draft → submitted → approved | refused (refused/submitted can be reset to draft). */
+export const EXPENSE_STATUSES = ['draft', 'submitted', 'approved', 'refused'] as const;
+export type ExpenseStatus = (typeof EXPENSE_STATUSES)[number];
+
 /**
  * Categories are per-tenant configurable — validated in the service layer
  * against `ExpenseCategoryDef` rows the tenant owns, not against a hard-coded enum.
@@ -26,10 +30,12 @@ export const CreateExpenseSchema = z.object({
   receiptPath: z.string().max(300).optional(),
   /** sha256 of the receipt bytes, returned by `POST /expenses/scan`. */
   receiptHash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  /** Save as draft instead of submitting for approval right away. */
+  draft: z.boolean().optional(),
 });
 export type CreateExpenseInput = z.infer<typeof CreateExpenseSchema>;
 
-export const UpdateExpenseSchema = CreateExpenseSchema.partial();
+export const UpdateExpenseSchema = CreateExpenseSchema.omit({ draft: true }).partial();
 export type UpdateExpenseInput = z.infer<typeof UpdateExpenseSchema>;
 
 export const ListExpensesSchema = z.object({
@@ -37,5 +43,10 @@ export const ListExpensesSchema = z.object({
   to: z.coerce.date().optional(),
   category: CategoryKey.optional(),
   createdById: z.string().optional(),
+  status: z.enum(EXPENSE_STATUSES).optional(),
 });
 export type ListExpensesQuery = z.infer<typeof ListExpensesSchema>;
+
+/** A refusal always carries a reason the employee can read (Odoo's refuse wizard). */
+export const RefuseExpenseSchema = z.object({ reason: z.string().trim().min(3).max(500) });
+export type RefuseExpenseInput = z.infer<typeof RefuseExpenseSchema>;

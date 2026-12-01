@@ -33,6 +33,8 @@ import {
   CreateExpenseSchema,
   type ListExpensesQuery,
   ListExpensesSchema,
+  type RefuseExpenseInput,
+  RefuseExpenseSchema,
   type UpdateExpenseInput,
   UpdateExpenseSchema,
 } from './dto/expense.dto';
@@ -79,8 +81,9 @@ export class ExpensesController {
   }
 
   // Declared before ':id' so "report" is not swallowed by the param route.
+  // Company-wide document: employees (own-only access) must not export everyone's expenses.
   @Get('report')
-  @RequireCap('expenses.view')
+  @RequireCap('expenses.viewAll')
   async report(
     @Query('month') month: string | undefined,
     @Query('quarter') quarter: string | undefined,
@@ -123,8 +126,15 @@ export class ExpensesController {
 
   @Get(':id')
   @RequireCap('expenses.view')
-  get(@Param('id') id: string): Promise<unknown> {
-    return this.svc.get(id);
+  get(@Param('id') id: string, @CurrentUser() user: AuthUser): Promise<unknown> {
+    return this.svc.get(id, user);
+  }
+
+  /** Who did what, when — creation, edits (old → new), submission, decision (with reason), reset. */
+  @Get(':id/history')
+  @RequireCap('expenses.view')
+  history(@Param('id') id: string, @CurrentUser() user: AuthUser): Promise<unknown> {
+    return this.svc.history(id, user);
   }
 
   /**
@@ -134,8 +144,8 @@ export class ExpensesController {
    */
   @Get(':id/receipt')
   @RequireCap('expenses.view')
-  async receipt(@Param('id') id: string, @Res() res: Response): Promise<void> {
-    const { buffer, ext } = await this.svc.readReceipt(id);
+  async receipt(@Param('id') id: string, @CurrentUser() user: AuthUser, @Res() res: Response): Promise<void> {
+    const { buffer, ext } = await this.svc.readReceipt(id, user);
     res.setHeader('content-type', MIME_BY_EXT[ext] ?? 'image/jpeg');
     res.setHeader('cache-control', 'private, max-age=3600');
     res.send(buffer);
@@ -147,7 +157,7 @@ export class ExpensesController {
     @Body(new ZodValidationPipe(CreateExpenseSchema)) body: CreateExpenseInput,
     @CurrentUser() user: AuthUser,
   ): Promise<unknown> {
-    return this.svc.create(body, user.id);
+    return this.svc.create(body, user);
   }
 
   @Patch(':id')
@@ -155,15 +165,52 @@ export class ExpensesController {
   update(
     @Param('id') id: string,
     @Body(new ZodValidationPipe(UpdateExpenseSchema)) body: UpdateExpenseInput,
+    @CurrentUser() user: AuthUser,
   ): Promise<unknown> {
-    return this.svc.update(id, body);
+    return this.svc.update(id, body, user);
   }
 
   @Delete(':id')
   @HttpCode(204)
   @RequireCap('expenses.delete')
-  async remove(@Param('id') id: string): Promise<void> {
-    await this.svc.remove(id);
+  async remove(@Param('id') id: string, @CurrentUser() user: AuthUser): Promise<void> {
+    await this.svc.remove(id, user);
+  }
+
+  // ── Approval workflow ──
+
+  /** draft → submitted (the owner's own expense is approved on the spot). */
+  @Post(':id/submit')
+  @HttpCode(200)
+  @RequireCap('expenses.create')
+  submit(@Param('id') id: string, @CurrentUser() user: AuthUser): Promise<unknown> {
+    return this.svc.submit(id, user);
+  }
+
+  @Post(':id/approve')
+  @HttpCode(200)
+  @RequireCap('expenses.approve')
+  approve(@Param('id') id: string, @CurrentUser() user: AuthUser): Promise<unknown> {
+    return this.svc.approve(id, user);
+  }
+
+  @Post(':id/refuse')
+  @HttpCode(200)
+  @RequireCap('expenses.approve')
+  refuse(
+    @Param('id') id: string,
+    @Body(new ZodValidationPipe(RefuseExpenseSchema)) body: RefuseExpenseInput,
+    @CurrentUser() user: AuthUser,
+  ): Promise<unknown> {
+    return this.svc.refuse(id, body.reason, user);
+  }
+
+  /** Recall to draft (creator: own submitted/refused; approver: also approved). */
+  @Post(':id/reset')
+  @HttpCode(200)
+  @RequireCap('expenses.view')
+  reset(@Param('id') id: string, @CurrentUser() user: AuthUser): Promise<unknown> {
+    return this.svc.reset(id, user);
   }
 
   // ── Expense photos (additional images) ──
@@ -174,26 +221,28 @@ export class ExpensesController {
   addPhoto(
     @Param('id') id: string,
     @UploadedFile() file: Express.Multer.File | undefined,
+    @CurrentUser() user: AuthUser,
   ): Promise<unknown> {
     if (!file) throw new ValidationError('file is required');
     const businessId = this.tenant.getBusinessId();
     if (!businessId) throw new ValidationError('missing tenant context');
-    return this.svc.addPhoto(id, file.buffer, businessId);
+    return this.svc.addPhoto(id, file.buffer, businessId, user);
   }
 
   @Get(':id/photos')
   @RequireCap('expenses.view')
-  listPhotos(@Param('id') id: string): Promise<unknown> {
-    return this.svc.listPhotos(id);
+  listPhotos(@Param('id') id: string, @CurrentUser() user: AuthUser): Promise<unknown> {
+    return this.svc.listPhotos(id, user);
   }
 
   @Get(':id/photos/:photoId')
   @RequireCap('expenses.view')
   async servePhoto(
     @Param('photoId') photoId: string,
+    @CurrentUser() user: AuthUser,
     @Res() res: Response,
   ): Promise<void> {
-    const { buffer, ext } = await this.svc.readPhoto(photoId);
+    const { buffer, ext } = await this.svc.readPhoto(photoId, user);
     res.setHeader('content-type', MIME_BY_EXT[ext] ?? 'image/jpeg');
     res.setHeader('cache-control', 'private, max-age=3600');
     res.send(buffer);
@@ -202,7 +251,7 @@ export class ExpensesController {
   @Delete(':id/photos/:photoId')
   @HttpCode(204)
   @RequireCap('expenses.delete')
-  async removePhoto(@Param('photoId') photoId: string): Promise<void> {
-    await this.svc.removePhoto(photoId);
+  async removePhoto(@Param('photoId') photoId: string, @CurrentUser() user: AuthUser): Promise<void> {
+    await this.svc.removePhoto(photoId, user);
   }
 }
