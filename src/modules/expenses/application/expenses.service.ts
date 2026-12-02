@@ -377,7 +377,7 @@ export class ExpensesService {
   }): Promise<PdfExpenseReport> {
     const { period, title, from, to, businessId } = args;
     const [rows, totals, business] = await Promise.all([
-      this.expenses.findAll({ from, to, status: 'approved' }) as Promise<ReportRow[]>,
+      this.expenses.findAll({ from, to, status: ['approved'] }) as Promise<ReportRow[]>,
       this.expenses.summary({ from, to }),
       this.businessInfo.get(businessId),
     ]);

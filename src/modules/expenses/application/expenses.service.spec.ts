@@ -341,7 +341,7 @@ describe('ExpensesService — approval workflow (Odoo hr_expense model)', () => 
     r.summary.mockResolvedValue({ total: 0, byCategory: [], pending: { count: 0, total: 0 } });
     r.findAll.mockClear();
     await service(r).monthlyReportData('2026-08', 'biz1');
-    expect(r.findAll).toHaveBeenCalledWith(expect.objectContaining({ status: 'approved' }));
+    expect(r.findAll).toHaveBeenCalledWith(expect.objectContaining({ status: ['approved'] }));
   });
 });
 

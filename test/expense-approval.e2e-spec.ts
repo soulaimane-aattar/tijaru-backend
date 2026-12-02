@@ -1,6 +1,7 @@
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { inflateSync } from 'node:zlib';
 
 import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
 import { ValidationPipe, VersioningType, type INestApplication } from '@nestjs/common';
@@ -274,6 +275,82 @@ describe('Expense approval (e2e)', () => {
       const left = async (t: 'app.expenses' | 'app.expense_events' | 'app_auth.users') =>
         Number((await testDb.selectFrom(t).select((eb) => eb.fn.countAll<string>().as('n')).where('business_id', '=', bizId).executeTakeFirstOrThrow()).n);
       expect([await left('app.expenses'), await left('app.expense_events'), await left('app_auth.users')]).toEqual([0, 0, 0]);
+    });
+  });
+
+  describe('status filter and approved-only report', () => {
+    const MONTH_DATE = '2026-11-15';
+    const ids: Record<'approved' | 'submitted' | 'refused' | 'draft', string> = { approved: '', submitted: '', refused: '', draft: '' };
+
+    const pdfText = (buf: Buffer): string => {
+      const raw = buf.toString('latin1');
+      const inflated = [...raw.matchAll(/stream\r?\n([\s\S]*?)\r?\nendstream/g)].map((m) => {
+        try {
+          return inflateSync(Buffer.from(m[1] ?? '', 'latin1')).toString('latin1');
+        } catch {
+          return '';
+        }
+      });
+      return [raw, ...inflated]
+        .join('\n')
+        .match(/<([0-9a-fA-F]+)>/g)!
+        .map((h) => Buffer.from(h.slice(1, -1), 'hex').toString('latin1'))
+        .join('');
+    };
+
+    beforeAll(async () => {
+      const mk = (token: string, merchantName: string, extra: Record<string, unknown> = {}) => create(token, { date: MONTH_DATE, merchantName, ...extra });
+      ids.approved = (await mk(employee, 'Zeta Approuvee')).id;
+      await api(app).post(`/api/v1/expenses/${ids.approved}/approve`).set(bearer(owner)).expect(200);
+      ids.submitted = (await mk(employee, 'Zeta EnAttente')).id;
+      ids.refused = (await mk(employee, 'Zeta Refusee')).id;
+      await api(app).post(`/api/v1/expenses/${ids.refused}/refuse`).set(bearer(owner)).send({ reason: 'non conforme' }).expect(200);
+      ids.draft = (await mk(employee, 'Zeta Brouillon', { draft: true })).id;
+    });
+
+    const list = async (token: string, status?: string) =>
+      ((await api(app).get(`/api/v1/expenses${status ? `?status=${status}` : ''}`).set(bearer(token)).expect(200)).body as { id: string; status: string }[]).filter((r) =>
+        Object.values(ids).includes(r.id),
+      );
+
+    it('status=approved returns only approved expenses', async () => {
+      const rows = await list(owner, 'approved');
+      expect(rows.map((r) => r.id)).toEqual([ids.approved]);
+    });
+
+    it('a comma list gives "not approved": draft + submitted + refused, never approved', async () => {
+      const rows = await list(owner, 'draft,submitted,refused');
+      expect(rows.map((r) => r.status).sort()).toEqual(['draft', 'refused', 'submitted']);
+      expect(rows.map((r) => r.id)).not.toContain(ids.approved);
+    });
+
+    it('no filter returns all four; an unknown status is a 400', async () => {
+      expect(await list(owner)).toHaveLength(4);
+      await api(app).get('/api/v1/expenses?status=paid').set(bearer(owner)).expect(400);
+    });
+
+    it('the filter never widens what an employee may see', async () => {
+      const mine = await list(employee, 'draft,submitted,refused');
+      expect(mine).toHaveLength(3);
+      expect(await list(employee2, 'approved')).toHaveLength(0); // ethan owns none of them
+    });
+
+    it('the monthly report lists approved expenses only (not submitted, refused or draft)', async () => {
+      const res = await api(app)
+        .get('/api/v1/expenses/report?month=2026-11')
+        .set(bearer(owner))
+        .buffer(true)
+        .parse((r, cb) => {
+          const chunks: Buffer[] = [];
+          r.on('data', (c: Buffer) => chunks.push(c));
+          r.on('end', () => cb(null, Buffer.concat(chunks)));
+        })
+        .expect(200);
+      const text = pdfText(res.body as Buffer);
+      expect(text).toContain('Zeta Approuvee');
+      expect(text).not.toContain('Zeta EnAttente');
+      expect(text).not.toContain('Zeta Refusee');
+      expect(text).not.toContain('Zeta Brouillon');
     });
   });
 });

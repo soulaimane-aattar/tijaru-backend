@@ -70,7 +70,7 @@ export class KyselyExpensesRepository extends ExpensesRepository {
     }
     if (query.category) q = q.where('e.category', '=', query.category);
     if (query.createdById) q = q.where('e.created_by_id', '=', query.createdById);
-    if (query.status) q = q.where('e.status', '=', query.status);
+    if (query.status?.length) q = q.where('e.status', 'in', query.status);
     return q;
   }
 

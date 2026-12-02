@@ -43,7 +43,12 @@ export const ListExpensesSchema = z.object({
   to: z.coerce.date().optional(),
   category: CategoryKey.optional(),
   createdById: z.string().optional(),
-  status: z.enum(EXPENSE_STATUSES).optional(),
+  /** One status or a comma-separated list (e.g. `draft,submitted,refused` = not approved). */
+  status: z
+    .string()
+    .transform((v) => v.split(',').map((x) => x.trim()).filter(Boolean))
+    .pipe(z.array(z.enum(EXPENSE_STATUSES)).min(1).max(EXPENSE_STATUSES.length))
+    .optional(),
 });
 export type ListExpensesQuery = z.infer<typeof ListExpensesSchema>;
 
