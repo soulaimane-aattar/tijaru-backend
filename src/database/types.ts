@@ -412,6 +412,8 @@ export interface AppExpenses {
   created_at: Generated<Timestamp>;
   created_by_id: string;
   date: Timestamp;
+  decided_at: Timestamp | null;
+  decided_by_id: string | null;
   id: string;
   merchant_name: string | null;
   note: string | null;
@@ -420,10 +422,23 @@ export interface AppExpenses {
   payment_method: Generated<AppPaymentmethod>;
   receipt_hash: string | null;
   receipt_path: string | null;
+  refuse_reason: string | null;
+  status: Generated<string>;
+  submitted_at: Timestamp | null;
   supplier_id: string | null;
   tax_amount: Numeric | null;
   updated_at: Timestamp;
   warehouse_id: string | null;
+}
+
+export interface AppExpenseEvents {
+  action: string;
+  actor_id: string | null;
+  business_id: string;
+  created_at: Generated<Timestamp>;
+  detail: Generated<Json>;
+  expense_id: string;
+  id: string;
 }
 
 export interface AppInventoryCountLines {
@@ -1085,6 +1100,7 @@ export interface DB {
   "app.estimate_lines": AppEstimateLines;
   "app.estimates": AppEstimates;
   "app.expense_category_defs": AppExpenseCategoryDefs;
+  "app.expense_events": AppExpenseEvents;
   "app.expense_photos": AppExpensePhotos;
   "app.expenses": AppExpenses;
   "app.inventory_count_lines": AppInventoryCountLines;

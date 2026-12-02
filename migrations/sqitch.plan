@@ -18,3 +18,4 @@
 015-invoice-prefixes 2026-11-29T00:02:00Z soulaimane <soulaimane.aattar@gmail.com> # Configurable invoice / credit note number prefixes (invoice_templates)
 015-stock-lots 2026-11-29T00:03:00Z soulaimane <soulaimane.aattar@gmail.com> # FIFO stock lots + lot_consumptions, movements.unit_cost/unit_price, opening-lot backfill
 016-invoice-style 2026-11-30T00:00:00Z soulaimane <soulaimane.aattar@gmail.com> # Invoice template: style jsonb (spacing/borders/alignment/footer) + 5 named presets
+017-expense-approval 2026-12-01T00:00:00Z soulaimane <soulaimane.aattar@gmail.com> # Expense approval workflow (status, decided_by, refuse_reason) + expense_events audit trail
