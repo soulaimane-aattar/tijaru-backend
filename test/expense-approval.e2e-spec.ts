@@ -211,7 +211,14 @@ describe('Expense approval (e2e)', () => {
     });
 
     it('history is append-only at the database level (even for a compromised app role)', async () => {
-      const pool = new Pool({ connectionString: process.env.DATABASE_URL_APP?.replace(/\?schema=.*$/, '') });
+      // Always connect AS the restricted app role (tijaru_app), whatever the env: CI only sets DATABASE_URL, where the
+      // app itself would run as the owner. Its dev password is fixed by migration 001.
+      const url = new URL((process.env.DATABASE_URL_APP ?? process.env.DATABASE_URL ?? '').replace(/\?schema=.*$/, ''));
+      if (!process.env.DATABASE_URL_APP) {
+        url.username = 'tijaru_app';
+        url.password = 'tijaru_app';
+      }
+      const pool = new Pool({ connectionString: url.toString() });
       try {
         await expect(pool.query("UPDATE app.expense_events SET action = 'approved'")).rejects.toThrow(/permission denied/);
         await expect(pool.query('DELETE FROM app.expense_events')).rejects.toThrow(/permission denied/);
