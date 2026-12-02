@@ -261,9 +261,14 @@ export function levelOverrides(module: LeveledModule, level: string): { capId: C
   ];
 }
 
-/** Level shown in the UI: derived from effective capabilities, so it can never drift from what the user can do. */
-export function expenseLevelOf(user: PermissionSubject): ExpenseLevel | null {
-  if (hasPermission(user, 'expenses.approve')) return 'approver';
-  if (hasPermission(user, 'expenses.create')) return 'employee';
+/**
+ * The level the owner assigned to this user: their overrides match a level's bundle exactly. Role defaults are not a
+ * "level" (a manager who was never assigned one shows none), so the edit form never invents a choice.
+ */
+export function assignedLevel(module: LeveledModule, overrides: Partial<Record<CapabilityId, boolean>>): string | null {
+  for (const level of Object.keys(MODULE_LEVEL_DEFS[module])) {
+    const bundle = levelOverrides(module, level);
+    if (bundle.length && bundle.every((o) => overrides[o.capId] === o.granted)) return level;
+  }
   return null;
 }

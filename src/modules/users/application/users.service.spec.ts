@@ -1,4 +1,5 @@
 import type { Env } from '../../../config/env';
+import { levelOverrides } from '../../../domain/permissions';
 import type { UsersRepository } from '../domain/users.repository';
 
 import { UsersService } from './users.service';
@@ -134,9 +135,27 @@ describe('UsersService per-service levels (expenses)', () => {
   it('get: exposes the derived level so the edit form can pre-select it', async () => {
     const r = repo();
     (r as unknown as { findDetail: jest.Mock }).findDetail = jest.fn().mockResolvedValue({
-      id: 'u1', role: 'cashier', overrides: [{ capId: 'expenses.approve', granted: true }, { capId: 'expenses.create', granted: true }],
+      id: 'u1', role: 'cashier', overrides: levelOverrides('expenses', 'approver'),
     });
     await expect(svc(r).get('u1')).resolves.toMatchObject({ moduleLevels: { expenses: 'approver' } });
+  });
+
+  it('get: a role default is not shown as a level (manager never assigned one → null)', async () => {
+    const r = repo();
+    (r as unknown as { findDetail: jest.Mock }).findDetail = jest.fn().mockResolvedValue({ id: 'u1', role: 'manager', overrides: [] });
+    await expect(svc(r).get('u1')).resolves.toMatchObject({ moduleLevels: { expenses: null } });
+  });
+
+  it('promoting a levelled user to owner clears every override (a leftover deny would beat the owner role)', async () => {
+    const r = repo();
+    await svc(r).update('u1', { role: 'owner' });
+    expect(r.update.mock.calls[0]![1]).toMatchObject({ restrictModules: false, clearAllOverrides: true });
+  });
+
+  it('a non-owner role change leaves overrides alone', async () => {
+    const r = repo();
+    await svc(r).update('u1', { role: 'manager' });
+    expect((r.update.mock.calls[0]![1] as { clearAllOverrides?: boolean }).clearAllOverrides).toBeUndefined();
   });
 });
 

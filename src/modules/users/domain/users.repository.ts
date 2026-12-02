@@ -36,6 +36,8 @@ export interface UpdateUserData {
   capOverrides?: CapOverride[] | undefined;
   /** Override rows to delete (a level set back to "default"). */
   clearCaps?: string[] | undefined;
+  /** Delete every per-user override (promotion to owner). */
+  clearAllOverrides?: boolean | undefined;
 }
 
 export abstract class UsersRepository {

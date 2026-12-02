@@ -3597,7 +3597,7 @@
       0.09872522950172424,
       -0.030630894005298615
     ],
-    "confidence": 0.8,
+    "confidence": 0.902,
     "metadata": {
       "hook": "post-command",
       "command": "cd /Users/soul/WORKSPACE/souldev/GestionStock/backend/src; python3 - <<'EOF'\ndef edit(p, pairs):\n    s=open(p).read()\n    for a,b in pairs:\n        assert a in s, (p, a[:70])\n        s=s.replace(a,b,1)\n    open(p,'w').write(s)\n\nedit('database/types.ts',[\n(\"\"\"  created_by_id: string;\n  date: Timestamp;\n  id: string;\n  merchant_name: string | null;\n  note: string | null;\n  ocr_raw: Json | null;\n  ocr_status: AppOcrstatus | null;\n  payment_method: Generated<AppPaymentmethod>;\n  receipt_hash: string",
@@ -3605,8 +3605,8 @@
       "success": true
     },
     "createdAt": 1796145583430,
-    "usageCount": 0,
-    "lastUsedAt": 1796145583430
+    "usageCount": 5,
+    "lastUsedAt": 1796220030655
   },
   {
     "id": "pattern-1796145594199-mufj",

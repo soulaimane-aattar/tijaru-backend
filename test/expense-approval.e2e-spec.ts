@@ -10,6 +10,7 @@ import { Pool } from 'pg';
 import { AppModule } from '../src/app.module';
 
 import { closeTestDb, testDb } from './helpers/db';
+import { createTenant } from './helpers/tenant';
 import { api, bearer, DEMO_PASSWORD, login, seedFresh } from './helpers/test-app';
 
 const expense = (over: Record<string, unknown> = {}) => ({
@@ -226,4 +227,54 @@ describe('Expense approval (e2e)', () => {
       expect(u.moduleLevels.expenses).toBeNull(); // a cashier has no expense access by role
     });
   });
+
+  describe('promoting a levelled user to owner', () => {
+    it('drops the leftover level overrides, so the new owner can see and approve everything', async () => {
+      const token = await invite('olivia', 'cashier', 'employee');
+      const pending = await create(employee); // someone else's submitted expense
+      await api(app).post(`/api/v1/expenses/${pending.id}/approve`).set(bearer(token)).expect(403); // employee level: no approve
+
+      await api(app).patch(`/api/v1/users/${users.olivia}`).set(bearer(owner)).send({ role: 'owner' }).expect(200);
+      const left = await testDb.selectFrom('app_auth.user_overrides').select('capId').where('userId', '=', users.olivia!).execute();
+      expect(left).toHaveLength(0);
+
+      const asOwner = (await login(app, 'olivia@approval.test')).accessToken;
+      expect((await api(app).post(`/api/v1/expenses/${pending.id}/approve`).set(bearer(asOwner)).expect(200)).body.status).toBe('approved');
+      const all = (await api(app).get('/api/v1/expenses').set(bearer(asOwner)).expect(200)).body as { createdById: string }[];
+      expect(all.some((r) => r.createdById === users.emma)).toBe(true); // sees everyone's, not only her own
+    });
+
+    it('a role default is not reported as a level', async () => {
+      const u = (await api(app).get('/api/v1/users').set(bearer(owner)).expect(200)).body as { id: string; email: string }[];
+      const karim = u.find((x) => x.email === 'karim@elamrani.ma')!; // seeded manager, never assigned a level
+      const d = (await api(app).get(`/api/v1/users/${karim.id}`).set(bearer(owner)).expect(200)).body;
+      expect(d.moduleLevels.expenses).toBeNull();
+    });
+  });
+
+  describe('deleting a business that has expense history (platform admin hard-deletes with one statement)', () => {
+    it('cascades through expenses, events and users without a foreign-key error', async () => {
+      const bizId = await createTenant({ name: 'A Supprimer', ice: '888888888888888', moduleId: 'expenses', email: 'bye@approval.test' });
+      const ownerRow = await testDb.selectFrom('app_auth.users').select('id').where('business_id', '=', bizId).executeTakeFirstOrThrow();
+      const expId = `exp-${Date.now()}`;
+      await testDb
+        .insertInto('app.expenses')
+        .values({ id: expId, business_id: bizId, date: new Date(), amount: '10', created_by_id: ownerRow.id, status: 'approved', decided_by_id: ownerRow.id, decided_at: new Date(), updated_at: new Date() })
+        .execute();
+      await testDb
+        .insertInto('app.expense_events')
+        .values([
+          { id: `ev1-${Date.now()}`, business_id: bizId, expense_id: expId, actor_id: ownerRow.id, action: 'created' },
+          { id: `ev2-${Date.now()}`, business_id: bizId, expense_id: expId, actor_id: ownerRow.id, action: 'auto_approved' },
+        ])
+        .execute();
+
+      await expect(testDb.deleteFrom('app.businesses').where('id', '=', bizId).execute()).resolves.toBeDefined();
+
+      const left = async (t: 'app.expenses' | 'app.expense_events' | 'app_auth.users') =>
+        Number((await testDb.selectFrom(t).select((eb) => eb.fn.countAll<string>().as('n')).where('business_id', '=', bizId).executeTakeFirstOrThrow()).n);
+      expect([await left('app.expenses'), await left('app.expense_events'), await left('app_auth.users')]).toEqual([0, 0, 0]);
+    });
+  });
 });
+

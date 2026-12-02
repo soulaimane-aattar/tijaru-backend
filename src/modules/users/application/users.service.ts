@@ -4,7 +4,7 @@ import * as bcrypt from 'bcrypt';
 import { ConflictError, DomainError, NotFoundError } from '../../../common/errors';
 import { ENV_TOKEN } from '../../../config/config.module';
 import type { Env } from '../../../config/env';
-import { levelCaps, levelOverrides, LEVELED_MODULES, expenseLevelOf, type ModuleLevels, type RoleId } from '../../../domain/permissions';
+import { assignedLevel, levelCaps, levelOverrides, LEVELED_MODULES, type CapabilityId, type ModuleLevels, type RoleId } from '../../../domain/permissions';
 import { UsersRepository } from '../domain/users.repository';
 import type { CreateUserInput, UpdateUserInput } from '../dto/user.dto';
 
@@ -24,8 +24,8 @@ export class UsersService {
       | { role: RoleId; overrides: { capId: string; granted: boolean }[] }
       | null;
     if (!user) throw new NotFoundError('User', id);
-    const overrides = Object.fromEntries(user.overrides.map((o) => [o.capId, o.granted]));
-    return { ...user, moduleLevels: { expenses: expenseLevelOf({ role: user.role, overrides }) } };
+    const overrides = Object.fromEntries(user.overrides.map((o) => [o.capId, o.granted])) as Partial<Record<CapabilityId, boolean>>;
+    return { ...user, moduleLevels: { expenses: assignedLevel('expenses', overrides) } };
   }
 
   /** Per-service levels → capability overrides. Owners always have everything: a level on them is an error. */
@@ -91,8 +91,12 @@ export class UsersService {
     const role = rest.role ?? (await this.users.findRole(id)) ?? '';
     const mods = await this.moduleFields(role, modules);
     // Promoting someone to owner drops any restriction they had.
+    // An owner has every capability: drop the module restriction AND any per-user overrides (a leftover deny such as
+    // the "Employé" level would otherwise beat the owner role, since an override always wins over the role default).
     const clear =
-      rest.role === 'owner' ? { restrictModules: false, moduleAccess: [] as string[] } : undefined;
+      rest.role === 'owner'
+        ? { restrictModules: false, moduleAccess: [] as string[], clearAllOverrides: true }
+        : undefined;
 
     let passwordHash: string | undefined;
     if (password) {

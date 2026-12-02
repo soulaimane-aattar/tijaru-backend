@@ -8,7 +8,7 @@ import {
   type RoleId,
   ROLE_PERMS,
   effectiveCapabilities,
-  expenseLevelOf,
+  assignedLevel,
   hasPermission,
   levelCaps,
   levelOverrides,
@@ -160,7 +160,7 @@ describe('per-service levels (expenses)', () => {
     expect(hasPermission(u, 'expenses.create')).toBe(true);
     expect(hasPermission(u, 'expenses.viewAll')).toBe(false);
     expect(hasPermission(u, 'expenses.approve')).toBe(false);
-    expect(expenseLevelOf(u)).toBe('employee');
+    expect(assignedLevel('expenses', u.overrides)).toBe('employee');
   });
 
   it('employee level also removes viewAll from an admin (explicit deny wins over the role default)', () => {
@@ -172,12 +172,15 @@ describe('per-service levels (expenses)', () => {
     const u = apply('cashier', 'approver');
     expect(hasPermission(u, 'expenses.viewAll')).toBe(true);
     expect(hasPermission(u, 'expenses.approve')).toBe(true);
-    expect(expenseLevelOf(u)).toBe('approver');
+    expect(assignedLevel('expenses', u.overrides)).toBe('approver');
   });
 
-  it('level is derived from capabilities: no override on a cashier → no level', () => {
-    expect(expenseLevelOf({ role: 'cashier', overrides: {} })).toBeNull();
-    expect(expenseLevelOf({ role: 'owner', overrides: {} })).toBe('approver');
+  it('the level is what was assigned (an exact override bundle), never a guess from role defaults', () => {
+    expect(assignedLevel('expenses', {})).toBeNull();
+    // role defaults are not a level: a manager/admin who was never assigned one shows none
+    expect(assignedLevel('expenses', { 'expenses.create': true })).toBeNull();
+    // a partial or tampered bundle is not a level either
+    expect(assignedLevel('expenses', { 'expenses.approve': true })).toBeNull();
   });
 
   it('unknown level → no overrides', () => {

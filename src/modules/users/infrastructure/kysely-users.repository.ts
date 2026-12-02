@@ -166,6 +166,14 @@ export class KyselyUsersRepository extends UsersRepository {
         .where('id', '=', id)
         .execute();
       let changed = await this.writeOverrides(q, id, data.capOverrides);
+      if (data.clearAllOverrides) {
+        await q
+          .deleteFrom('app_auth.user_overrides')
+          .where('business_id', '=', businessId)
+          .where('userId', '=', id)
+          .execute();
+        changed = true;
+      }
       if (data.clearCaps?.length) {
         await q
           .deleteFrom('app_auth.user_overrides')
